@@ -280,6 +280,8 @@ describe('authenticated immutable generation transport with SQLite', () => {
         expect((await gateway.recover({ workspaceId: 'workspace', retentionSeconds: 0 })).items[0]?.status).toBe('retained');
         metadata(result);
         expect(charge()).toBe(0);
+        raw.prepare('INSERT INTO users (id) VALUES (?)').run('reader');
+        raw.prepare('INSERT INTO workspace_members (id,workspace_id,user_id,role) VALUES (?,?,?,?)').run('view-membership', 'workspace', 'reader', 'viewer');
         const signed = await request('/download-presign', { workspaceId: 'workspace', hash }, { 'x-test-user': 'reader', 'x-test-role': 'viewer' });
         expect(signed.status, await signed.clone().text()).toBe(200);
         const download = await signed.json() as { url: string };
@@ -291,6 +293,8 @@ describe('authenticated immutable generation transport with SQLite', () => {
         await new Promise(resolve => setTimeout(resolve, 10));
         expect(Buffer.from(await response.arrayBuffer())).toEqual(data);
         expect((await request(download.url)).status).toBe(403);
+        raw.prepare('DELETE FROM workspace_members WHERE id=?').run('view-membership');
+        expect((await request(download.url, undefined, { 'x-test-user': 'reader', 'x-test-role': 'viewer' })).status).toBe(403);
     });
 
     it('refuses anonymous, foreign workspace, viewer write and changed upload subject before bytes', async () => {

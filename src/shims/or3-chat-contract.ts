@@ -47,6 +47,8 @@ export type requireExternalStorageGenerationUploadCoordinator<T = any, U = any, 
 export const requireExternalStorageGenerationUploadCoordinator: any = undefined;
 export type requireSameOriginMutation<T = any, U = any, V = any, W = any, X = any> = any;
 export const requireSameOriginMutation: any = undefined;
+export type requireStorageWorkspaceAccess<T = any, U = any, V = any, W = any, X = any> = any;
+export const requireStorageWorkspaceAccess: any = undefined;
 export type resolveDownloadPolicy<T = any, U = any, V = any, W = any, X = any> = any;
 export const resolveDownloadPolicy: any = undefined;
 export type resolveSessionContext<T = any, U = any, V = any, W = any, X = any> = any;
