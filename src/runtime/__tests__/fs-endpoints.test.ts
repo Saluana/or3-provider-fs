@@ -21,11 +21,15 @@ vi.mock('~~/server/auth/can', () => ({
 
 vi.mock('~~/server/auth/session', () => ({
     resolveSessionContext: resolveSessionContextMock as unknown,
+    getAuthorizationRevision: () => 0,
 }));
 
 vi.mock('~~/server/sync/gateway/registry', () => ({
     getActiveSyncGatewayAdapter: getActiveSyncGatewayAdapterMock as unknown,
 }));
+
+const membership = vi.hoisted(() => vi.fn());
+vi.mock('~~/server/auth/store/registry', () => ({ getAuthWorkspaceStore: () => ({ listUserWorkspaces: membership }) }));
 
 const TEST_SECRET = 'endpoint-test-secret';
 
@@ -111,6 +115,8 @@ describe('fs upload/download handlers', () => {
         process.env.OR3_STORAGE_FS_ROOT = storageRoot;
         process.env.OR3_STORAGE_FS_TOKEN_SECRET = TEST_SECRET;
 
+        vi.stubGlobal('useRuntimeConfig', () => ({ sync: { provider: 'sqlite' } }));
+        membership.mockResolvedValue([{ id: 'ws1', name: 'Workspace', role: 'owner' }]);
         resolveSessionContextMock.mockResolvedValue({
             authenticated: true,
             user: { id: 'user-1' },
@@ -128,12 +134,30 @@ describe('fs upload/download handlers', () => {
     });
 
     afterEach(async () => {
+        vi.unstubAllGlobals();
         delete process.env.OR3_STORAGE_FS_ROOT;
         delete process.env.OR3_STORAGE_FS_TOKEN_SECRET;
         requireCanMock.mockReset();
         resolveSessionContextMock.mockReset();
         getActiveSyncGatewayAdapterMock.mockReset();
         await rm(storageRoot, { recursive: true, force: true });
+    });
+
+    it.each(['upload', 'download'] as const)('checks current membership before %s even with a cached owner session', async op => {
+        const bytes = Buffer.from('membership fixture');
+        const hash = makeSha256Hash(bytes);
+        const token = signFsToken({ op, workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: bytes.length }, 300);
+        const path = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        if (op === 'download') {
+            await mkdir(dirname(path), { recursive: true });
+            await writeFile(path, bytes);
+        }
+        membership.mockResolvedValue([]);
+        const event = createMockEvent({ method: op === 'upload' ? 'PUT' : 'GET',
+            path: '/api/storage/fs/' + op + '?token=' + encodeURIComponent(token),
+            body: op === 'upload' ? bytes : undefined });
+        await expect((op === 'upload' ? uploadHandler : downloadHandler)(event)).rejects.toMatchObject({ statusCode: 403 });
+        if (op === 'upload') await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('rejects upload when digest does not match token hash', async () => {

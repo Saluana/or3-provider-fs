@@ -8,6 +8,7 @@ import type { FileHandle } from 'node:fs/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { createError, eventHandler, getHeader, getQuery, sendStream, setResponseHeader } from 'h3';
 import type { H3Event } from 'h3';
+import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { requireSameOriginMutation } from '~~/server/utils/security/mutation-guard';
@@ -82,6 +83,8 @@ async function user(event: H3Event, workspaceId: string, permission: 'workspace.
     if (!session.authenticated || !session.user) fail(401, 'Unauthorized');
     if (expected !== undefined && session.user.id !== expected) fail(403, 'Invalid credential subject');
     requireCan(session, permission, { kind: 'workspace', id: workspaceId });
+    // An issued transport credential must still belong to a current member.
+    if (expected !== undefined) await requireStorageWorkspaceAccess(event, session, workspaceId, permission);
     return session.user.id;
 }
 

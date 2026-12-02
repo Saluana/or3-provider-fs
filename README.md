@@ -93,7 +93,7 @@ $OR3_STORAGE_FS_ROOT/
 - **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes must be canonical `sha256:<hex>` or `md5:<hex>` forms and are normalized to safe file keys.
 - **Short-lived tokens**: presigned URLs expire after `OR3_STORAGE_FS_URL_TTL_SECONDS` (default 15 min, maximum 1 hour).
 - **Operation scope**: upload tokens can't be used for download and vice versa.
-- **User scope**: upload/download tokens are bound to the authenticated user and workspace checks.
+- **User scope**: each transfer checks the token subject, active workspace, and current membership before opening the file or reading the upload body.
 - **Committed downloads**: the host endpoint requires live canonical workspace metadata; this adapter additionally requires both the blob and its `.meta.json` commit sidecar. Pending or soft-deleted files return not found.
 - **Atomic writes**: files are written to a temp path first, then renamed to prevent partial-upload corruption.
 - **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed hash before rename (400 `Hash mismatch`).
@@ -240,6 +240,9 @@ prints its selected path; restart it after provider edits. Missing repositories
 or failed builds fall back to installed packages with a warning.
 `OR3_LOCAL_PROVIDERS=false` disables local selection. Production builds use the
 installed package, so local development does not publish these changes.
+
+Manual runs of **Publish npm package** qualify the selected revision. To
+publish the qualified tarball, push a `v<version>` tag matching `package.json`.
 
 ## Browser cache redundancy proofs
 

@@ -7,6 +7,7 @@
 import { eventHandler, getQuery, createError, sendStream, setResponseHeader } from 'h3';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { verifyFsToken } from '../../../storage/fs-token';
@@ -39,6 +40,8 @@ export default eventHandler(async (event) => {
         kind: 'workspace',
         id: claims.workspace_id,
     });
+
+    await requireStorageWorkspaceAccess(event, session, claims.workspace_id, 'workspace.read');
 
     const root = process.env.OR3_STORAGE_FS_ROOT;
     if (!root) throw createError({ statusCode: 500, statusMessage: 'Storage root not configured' });
