@@ -443,9 +443,11 @@ describe('authenticated immutable generation transport with SQLite', () => {
     });
 
     it('refuses abandonment unlink from an outer transaction or unsafe durability settings', async () => {
-        const result = await presign({ expiresInMs: 1000 }); const claims = token(result); const path = slot(result);
+        // Presign truncates to epoch seconds. Give the real upload time to finish,
+        // then wait for this credential's actual expiry before claiming it.
+        const result = await presign({ expiresInMs: 3000 }); const claims = token(result); const path = slot(result);
         expect((await upload(result)).status).toBe(200);
-        await new Promise(resolve => setTimeout(resolve, 1100));
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, result.expiresAt - Date.now()) + 10));
         const claimKey = { ...claims, intentId: result.intentId, claimId: randomUUID() };
         expect((await coordinator.claimAbandonedGenerationUpload({ ...claimKey, retentionSeconds: 0 })).status).toBe('claimed');
         raw.exec('BEGIN IMMEDIATE');
