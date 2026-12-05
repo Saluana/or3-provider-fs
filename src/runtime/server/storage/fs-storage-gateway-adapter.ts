@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { FsGenerationStore } from './fs-generations';
 import { createFsReclamationHandler } from './fs-reclamation';
 /**
@@ -106,8 +108,33 @@ function parseGcInput(input: unknown): { workspaceId: string; retentionSeconds: 
     };
 }
 
+function templateMediaPath(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid template media ID');
+    return join(getStorageRootOrThrow(), 'template-media', id);
+}
+
 export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
     id = 'fs';
+
+
+    readonly templateMedia = {
+        async put(bytes: Uint8Array) {
+            const directory = join(getStorageRootOrThrow(), 'template-media');
+            await mkdir(directory, { recursive: true, mode: 0o700 });
+            const id = randomUUID();
+            await writeFile(join(directory, id), bytes, { flag: 'wx', mode: 0o600 });
+            return id;
+        },
+        async read(id: string) {
+            const handle = await openFsObjectForDownload(getStorageRootOrThrow(), templateMediaPath(id));
+            try { return await handle.readFile(); }
+            finally { await handle.close(); }
+        },
+        async remove(id: string) {
+            try { await unlink(templateMediaPath(id)); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        },
+    };
 
     /** Explicitly scoped Linux cleanup; legacy transfers remain unchanged. */
     get externalStorageGenerations() {
