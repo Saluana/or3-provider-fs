@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { once } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -356,6 +357,31 @@ describe('fs upload/download handlers', () => {
         const changedRes = changed.node.res as unknown as typeof fullRes;
         expect(changedRes.getHeader('etag')).not.toBe(etag);
         expect(await readNodeStream(changedRes._data)).toEqual(Buffer.from('abcdefghij'));
+    });
+
+    it('closes the file when a backpressured Node download disconnects', async () => {
+        const payload = Buffer.alloc(256 * 1024, 'x');
+        const hash = makeSha256Hash(payload);
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(objectPath), { recursive: true });
+        await writeFile(objectPath, payload);
+        const token = signFsToken({ op: 'download', workspace_id: 'ws1', user_id: 'user-1', hash }, 300);
+        const event = createMockEvent({ method: 'GET', path: `/api/storage/fs/download?token=${token}` });
+        // Exercise H3's socket path with a destination that stops accepting data.
+        const response = Object.assign(new PassThrough({ highWaterMark: 1 }), event.node.res, { socket: {} });
+        event.node.res = response;
+        const started = once(response, 'readable');
+        const transfer = Promise.resolve(downloadHandler(event)).catch(error => error);
+        await started;
+        const file = (response as unknown as { _data: Readable })._data;
+        try {
+            expect(file.readableEnded).toBe(false);
+            response.destroy();
+            await expect.poll(() => file.closed).toBe(true);
+            expect(await transfer).toMatchObject({ statusCode: 499 });
+        } finally {
+            file.destroy();
+        }
     });
 
     it('delivers 206 and 416 responses through the HTTP adapter', async () => {
