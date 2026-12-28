@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FsGenerationStore } from './fs-generations';
 import { createFsReclamationHandler } from './fs-reclamation';
@@ -106,6 +106,11 @@ function parseGcInput(input: unknown): { workspaceId: string; retentionSeconds: 
         retentionSeconds: Math.floor(retentionSeconds),
         limit,
     };
+}
+
+async function requireCommitMarker(objectPath: string): Promise<void> {
+    const marker = await lstat(getFsObjectMetadataPath(objectPath));
+    if (!marker.isFile()) throw new Error('Missing commit sidecar');
 }
 
 function templateMediaPath(id: string) {
@@ -233,7 +238,7 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         }
         try {
             await access(objectPath, constants.F_OK);
-            await access(getFsObjectMetadataPath(objectPath), constants.F_OK);
+            await requireCommitMarker(objectPath);
         } catch {
             // A blob without its commit sidecar is still a pending upload.
             throw createError({ statusCode: 404, statusMessage: 'File not found' });
@@ -292,7 +297,7 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         let handle;
         try {
             const path = resolveFsObjectPath(root, input.workspaceId, hash);
-            await access(getFsObjectMetadataPath(path), constants.F_OK);
+            await requireCommitMarker(path);
             handle = await openFsObjectForDownload(root, path);
         } catch {
             throw createError({ statusCode: 404, statusMessage: 'File not found' });
