@@ -135,6 +135,20 @@ describe('fsStorageAdminAdapter', () => {
         expect(result.warnings).toContain('canonical_retained_metadata_unsupported');
     });
 
+    it('does not count a file in both metadata totals when it moves to Trash between queries', async () => {
+        useCanonical({
+            live_metadata: [{ kind: 'metadata', hash: HASH_A, sizeBytes: 3, storageId: `ws1:${HASH_A}` }],
+            retained_metadata: [{ kind: 'retained_metadata', hash: HASH_A, sizeBytes: 3, storageId: `ws1:${HASH_A}` }],
+        });
+        // The overlap exists even if the filesystem scan never sees this blob.
+        const result = await observe();
+        expect(result.canonical).toMatchObject({
+            activeMetadataBytes: null, retainedDeletedMetadataBytes: null, reservedUploadBytes: 0,
+            complete: { activeMetadata: false, retainedDeletedMetadata: false, reservedUploads: true },
+        });
+        expect(result.warnings).toContain('canonical_metadata_overlap');
+    });
+
     it('preserves unknown deleted sizes and ambiguity instead of inventing zero or active blob ownership', async () => {
         useCanonical({
             live_metadata: [{ kind: 'metadata', hash: HASH_A, sizeBytes: 3 }],

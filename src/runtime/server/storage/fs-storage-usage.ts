@@ -104,6 +104,10 @@ export async function observeFsStorageUsage(event: H3Event, workspaceId: string,
     const active = await observeCanonical(event, workspaceId, 'live_metadata', now, warnings);
     const retained = await observeCanonical(event, workspaceId, 'retained_metadata', now, warnings);
     const reserved = await observeCanonical(event, workspaceId, 'active_reservations', now, warnings);
+    // The two queries can straddle a deletion. Detect overlap independently of
+    // disk enumeration, which may be bounded or missing the affected file.
+    const overlap = Array.from(active.hashes.keys()).some(hash => retained.hashes.has(hash));
+    if (overlap) warnings.add('canonical_metadata_overlap');
     const categories = {
         activeBlobs: { files: 0, apparentBytes: 0 } as FileCategory,
         retainedDeletedBlobs: { files: 0, apparentBytes: 0 } as FileCategory,
@@ -167,10 +171,9 @@ export async function observeFsStorageUsage(event: H3Event, workspaceId: string,
                 else if (hash) {
                     const isActive = active.hashes.has(hash);
                     const isRetained = retained.hashes.has(hash);
-                    if (isActive && isRetained) warnings.add('canonical_metadata_overlap');
                     // Incomplete scans cannot rule out overlapping active/deleted
                     // state, so incomplete or ambiguous ownership stays unclassified.
-                    else if (active.complete && retained.complete) {
+                    if (active.complete && retained.complete && !(isActive && isRetained)) {
                         if (isActive && active.hashes.get(hash)) category = categories.activeBlobs;
                         else if (isRetained && retained.hashes.get(hash)) category = categories.retainedDeletedBlobs;
                     }
@@ -203,10 +206,14 @@ export async function observeFsStorageUsage(event: H3Event, workspaceId: string,
     return {
         startedAt, completedAt: new Date().toISOString(), consistency: 'non_atomic_observation',
         canonical: {
-            activeMetadataBytes: active.bytes,
-            retainedDeletedMetadataBytes: retained.bytes,
+            activeMetadataBytes: overlap ? null : active.bytes,
+            retainedDeletedMetadataBytes: overlap ? null : retained.bytes,
             reservedUploadBytes: reserved.bytes,
-            complete: { activeMetadata: active.complete, retainedDeletedMetadata: retained.complete, reservedUploads: reserved.complete },
+            complete: {
+                activeMetadata: active.complete && !overlap,
+                retainedDeletedMetadata: retained.complete && !overlap,
+                reservedUploads: reserved.complete,
+            },
         },
         filesystem, volume, warnings: [...warnings],
     };
