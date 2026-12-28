@@ -223,6 +223,24 @@ describe('FsStorageGatewayAdapter', () => {
             await expect(adapter.presignDownload(mockEvent, input)).rejects.toBeDefined();
         });
 
+        it('keeps a failed sidecar publication pending for downloads and chat reads', async () => {
+            const workspaceId = 'ws-failed-marker';
+            const target = resolveFsObjectPath(storageRoot, workspaceId, HASH_A);
+            const marker = getFsObjectMetadataPath(target);
+            await mkdir(marker, { recursive: true });
+            await writeFile(target, 'pending');
+            const input = { workspaceId, hash: HASH_A, storageId: `${workspaceId}:${HASH_A}` };
+            const commit = { workspace_id: workspaceId, hash: HASH_A };
+            await expect(adapter.commit(mockEvent, commit)).rejects.toBeDefined();
+            await expect(adapter.presignDownload(mockEvent, input)).rejects.toMatchObject({ statusCode: 404 });
+            await expect(adapter.readChatAttachment(mockEvent, input)).rejects.toMatchObject({ statusCode: 404 });
+
+            await rm(marker, { recursive: true });
+            await adapter.commit(mockEvent, commit);
+            await expect(adapter.presignDownload(mockEvent, input)).resolves.toMatchObject({ method: 'GET' });
+            expect(await (await adapter.readChatAttachment(mockEvent, input)).text()).toBe('pending');
+        });
+
         it('rejects an uploaded blob that has not crossed the commit sidecar boundary', async () => {
             const objectPath = resolveFsObjectPath(storageRoot, 'ws2-pending', HASH_B);
             await mkdir(dirname(objectPath), { recursive: true });
