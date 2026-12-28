@@ -87,7 +87,18 @@ export default eventHandler(async (event) => {
         const stat = await fileHandle.stat();
         const validator = createHash('sha256').update(JSON.stringify([claims.hash, stat.size, stat.ino, stat.mtimeMs, stat.ctimeMs])).digest('hex');
         const range = applyDownloadRange(event, stat.size, `"${validator}"`);
-        return sendStream(event, fileHandle.createReadStream(range ?? undefined));
+        const response = event.node.res;
+        if (response.destroyed) throw createError({ statusCode: 499, statusMessage: 'Download cancelled' });
+        const stream = fileHandle.createReadStream(range ?? undefined);
+        if (response.socket) {
+            // H3 unpipes a closed response, but a paused file stream still owns its descriptor.
+            const cancel = () => {
+                if (!stream.readableEnded) stream.destroy(createError({ statusCode: 499, statusMessage: 'Download cancelled' }));
+            };
+            response.once('close', cancel);
+            stream.once('close', () => response.off('close', cancel));
+        }
+        return sendStream(event, stream);
     } catch (error) {
         await fileHandle.close();
         throw error;
