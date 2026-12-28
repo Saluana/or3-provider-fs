@@ -10,7 +10,7 @@ import { createFsReclamationHandler } from './fs-reclamation';
  */
 import type { H3Event } from 'h3';
 import { createError } from 'h3';
-import { access, rename, unlink, writeFile, constants } from 'node:fs/promises';
+import { access, open, rename, unlink, writeFile, constants } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type {
@@ -127,7 +127,15 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
             const directory = join(getStorageRootOrThrow(), 'template-media');
             await mkdir(directory, { recursive: true, mode: 0o700 });
             const id = randomUUID();
-            await writeFile(join(directory, id), bytes, { flag: 'wx', mode: 0o600 });
+            const path = join(directory, id);
+            // Only clean up a file this put successfully created.
+            const file = await open(path, 'wx', 0o600);
+            try {
+                await writeFile(file, bytes).finally(() => file.close());
+            } catch (error) {
+                await unlink(path).catch(() => undefined);
+                throw error;
+            }
             return id;
         },
         async read(id: string) {
