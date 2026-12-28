@@ -379,6 +379,29 @@ describe('fs upload/download handlers', () => {
         expect(invalid.headers.get('content-length')).not.toBe('10');
     });
 
+    it('releases an unread H3 Web download when the response body is cancelled', async () => {
+        const payload = Buffer.from('unread');
+        const hash = makeSha256Hash(payload);
+        const path = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, payload);
+        const token = signFsToken({ op: 'download', workspace_id: 'ws1', user_id: 'user-1', hash }, 300);
+        const app = createApp();
+        app.use(downloadHandler);
+        const fsPaths = await import('../server/storage/fs-paths');
+        const file = await fsPaths.openFsObjectForDownload(storageRoot, path);
+        const open = vi.spyOn(fsPaths, 'openFsObjectForDownload').mockResolvedValueOnce(file);
+        try {
+            const response = await toWebHandler(app)(new Request(`http://localhost/api/storage/fs/download?token=${token}`));
+            expect(response.status).toBe(200);
+            await response.body!.cancel();
+            await expect.poll(() => file.fd).toBe(-1);
+        } finally {
+            open.mockRestore();
+            await file.close();
+        }
+    });
+
     it('rejects download for token subject mismatch', async () => {
         const payload = Buffer.from('download mismatch');
         const hash = makeSha256Hash(payload);

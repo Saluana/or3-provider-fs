@@ -4,7 +4,8 @@
  * Streams a file from the filesystem. Token is verified for
  * operation scope, workspace, and hash.
  */
-import { eventHandler, getQuery, createError, sendStream, setResponseHeader } from 'h3';
+import { eventHandler, getQuery, createError, sendStream as sendH3Stream, setResponseHeader, type H3Event } from 'h3';
+import { Readable } from 'node:stream';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
@@ -13,6 +14,16 @@ import { resolveSessionContext } from '~~/server/auth/session';
 import { verifyFsToken } from '../../../storage/fs-token';
 import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 import { applyDownloadRange } from '../../../storage/download-range';
+
+function sendStream(event: H3Event, stream: Readable) {
+    if (!event.web) return sendH3Stream(event, stream);
+    // Implicit conversion to a Web response uses an async iterator. Cancellation
+    // before its first read never starts the iterator or closes the file.
+    const body = Readable.toWeb(stream, {
+        strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
+    });
+    return sendH3Stream(event, body as unknown as ReadableStream<Uint8Array>);
+}
 
 export default eventHandler(async (event) => {
     const token = String(getQuery(event).token || '');
