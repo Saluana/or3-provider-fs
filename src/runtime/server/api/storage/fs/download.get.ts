@@ -74,7 +74,10 @@ export default eventHandler(async (event) => {
     const filename = (claims.filename ?? 'download')
         .replace(/[\u0000-\u001f\u007f]/g, '_')
         .replace(/[\\/]+/g, '_')
-        .slice(0, 180) || 'download';
+        .slice(0, 180)
+        // The filename limit can split a surrogate pair here or during presign.
+        // Unicode mode matches lone surrogates only, leaving complete pairs intact.
+        .replace(/[\uD800-\uDFFF]/gu, '') || 'download';
     setResponseHeader(event, 'Content-Type', safeMime);
     setResponseHeader(event, 'Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(filename)}`);
     setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
