@@ -275,6 +275,21 @@ describe('fs upload/download handlers', () => {
         });
     });
 
+    it.each(['web request bytes', ''])('streams an H3 Web upload with body "%s"', async value => {
+        const payload = Buffer.from(value);
+        const hash = makeSha256Hash(payload);
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: payload.length,
+        }, 300);
+        const app = createApp();
+        app.use(uploadHandler);
+        const url = `http://localhost/api/storage/fs/upload?token=${encodeURIComponent(token)}`;
+        const response = await toWebHandler(app)(new Request(url, { method: 'PUT', body: value || null }));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true, storage_id: `ws1:${hash}` });
+        expect(await readFile(resolveFsObjectPath(storageRoot, 'ws1', hash))).toEqual(payload);
+    });
+
     it('accepts a zero-byte upload when the hash matches the empty body', async () => {
         const payload = Buffer.alloc(0);
         const hash = makeSha256Hash(payload);

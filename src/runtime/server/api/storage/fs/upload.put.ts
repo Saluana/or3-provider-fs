@@ -37,6 +37,11 @@ function normalizeMime(value: string | undefined): string | undefined {
 }
 
 function getRequestBodyStream(event: H3Event): Readable | null {
+    // H3's Web adapter also supplies a Node request shim that never emits the body.
+    if (event.web?.request) {
+        const body = event.web.request.body;
+        return body ? Readable.fromWeb(body as NodeReadableStream) : Readable.from([]);
+    }
     const nodeReq = event?.node?.req;
     if (nodeReq && typeof nodeReq.pipe === 'function') {
         return nodeReq as Readable;
