@@ -31,7 +31,7 @@ import {
     openFsObjectForDownload,
     resolveFsObjectPath,
 } from './fs-paths';
-import { createFsHashDigestVerifier, requireFsHash } from './fs-hash';
+import { createFsHashDigestVerifier, parseFsHash, requireFsHash } from './fs-hash';
 import { signFsToken } from './fs-token';
 
 const SAFE_INLINE_MIME_TYPES = new Set([
@@ -287,7 +287,11 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         const session = await resolveSessionContext(event);
         if (!session.authenticated || !session.user) throw createError({ statusCode: 401, statusMessage: 'Unauthorized' });
         requireCan(session, 'workspace.read', { kind: 'workspace', id: input.workspaceId });
-        if (input.storageId !== `${input.workspaceId}:${hash}`) throw createError({ statusCode: 404, statusMessage: 'File not found' });
+        // Upload preserves the supplied hash spelling, including legacy bare hex.
+        const prefix = `${input.workspaceId}:`;
+        if (!input.storageId?.startsWith(prefix) || parseFsHash(input.storageId.slice(prefix.length))?.canonical !== hash) {
+            throw createError({ statusCode: 404, statusMessage: 'File not found' });
+        }
         const root = getStorageRootOrThrow();
         let handle;
         try {
