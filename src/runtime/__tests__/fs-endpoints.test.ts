@@ -221,6 +221,30 @@ describe('fs upload/download handlers', () => {
         await expect(readFile(objectPath)).resolves.toEqual(payload);
     });
 
+    it('reads a committed chat attachment using the bare hash storage ID returned by upload', async () => {
+        const payload = Buffer.from('legacy chat attachment');
+        const hash = createHash('sha256').update(payload).digest('hex');
+        const workspaceId = 'ws1';
+        const adapter = new FsStorageGatewayAdapter();
+        const event = {} as H3Event;
+        const { url, storageId } = await adapter.presignUpload(event, {
+            workspaceId, hash, sizeBytes: payload.length, mimeType: 'text/plain',
+        });
+        expect(storageId).toBe(`ws1:${hash}`);
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: url, headers: { 'content-type': 'text/plain' }, body: payload,
+        }))).resolves.toMatchObject({ storage_id: storageId });
+        await adapter.commit(event, { workspace_id: workspaceId, hash, storage_id: storageId });
+        for (const digest of [hash, `sha256:${hash}`]) {
+            const response = await adapter.readChatAttachment(event, { workspaceId, hash: digest, storageId: storageId! });
+            expect(Buffer.from(await response.arrayBuffer())).toEqual(payload);
+        }
+        for (const other of [`other:${hash}`, `ws1:${'b'.repeat(64)}`]) {
+            await expect(adapter.readChatAttachment(event, { workspaceId, hash, storageId: other }))
+                .rejects.toMatchObject({ statusCode: 404 });
+        }
+    });
+
     it('rejects upload for token subject mismatch', async () => {
         const payload = Buffer.from('subject mismatch');
         const hash = makeSha256Hash(payload);
