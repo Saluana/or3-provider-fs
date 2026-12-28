@@ -108,6 +108,26 @@ describe('fsStorageAdminAdapter', () => {
         expect(await readFile(join(workspace, `sha256_${'b'.repeat(64)}`), 'utf8')).toBe('deleted');
     });
 
+    it('does not attribute a legacy bare filename and its reupload to the same active object', async () => {
+        const bare = 'a'.repeat(64);
+        useCanonical({
+            live_metadata: [{ kind: 'metadata', hash: bare, sizeBytes: 3, storageId: `ws1:${bare}` }],
+        });
+        const workspace = join(root, 'workspaces', 'ws1');
+        await writeFile(join(workspace, bare), 'abc');
+        await writeFile(join(workspace, `sha256_${bare}`), 'abc');
+        const result = await observe();
+        expect(result.canonical.activeMetadataBytes).toBe(3);
+        expect(result.filesystem).toMatchObject({
+            apparentFileBytes: 6,
+            categories: {
+                activeBlobs: { files: 1, apparentBytes: 3 },
+                unclassifiedFiles: { files: 1, apparentBytes: 3 },
+            },
+        });
+        expect(result.warnings).toContain('filesystem_noncanonical_blob_name');
+    });
+
     it('keeps missing or foreign storage identities unclassified even when their content hash matches', async () => {
         useCanonical({
             live_metadata: [

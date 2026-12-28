@@ -160,7 +160,11 @@ export async function observeFsStorageUsage(event: H3Event, workspaceId: string,
                     inodes.add(inode);
                     filesystem.allocatedFileBytes = allocated === null ? null : safeSum(filesystem.allocatedFileBytes, allocated);
                 }
-                const hash = parseFsStorageKey(entry.name)?.canonical;
+                // Legacy filenames can parse as the same digest as a reupload.
+                // Only the key used by resolveFsObjectPath identifies the current blob.
+                const parsed = parseFsStorageKey(entry.name);
+                const hash = parsed?.storageKey === entry.name ? parsed.canonical : undefined;
+                if (parsed && !hash) warnings.add('filesystem_noncanonical_blob_name');
                 let category = categories.unclassifiedFiles;
                 if (/^(?:sha256_[a-f0-9]{64}|md5_[a-f0-9]{32})\.meta\.json$/i.test(entry.name)) category = categories.sidecars;
                 else if (/^(?:sha256_[a-f0-9]{64}|md5_[a-f0-9]{32})(?:\.meta\.json)?\.tmp-/.test(entry.name)) category = categories.incompleteTransfers;
