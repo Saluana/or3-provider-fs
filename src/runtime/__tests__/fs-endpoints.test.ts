@@ -278,6 +278,26 @@ describe('fs upload/download handlers', () => {
         await expect(readFile(resolveFsObjectPath(storageRoot, 'ws1', hash))).resolves.toEqual(payload);
     });
 
+    it('downloads a file when the filename limit falls inside an emoji', async () => {
+        const payload = Buffer.from('unicode filename');
+        const hash = makeSha256Hash(payload);
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(objectPath), { recursive: true });
+        await writeFile(objectPath, payload);
+        const adapter = new FsStorageGatewayAdapter();
+        await adapter.commit({} as H3Event, { workspace_id: 'ws1', hash });
+        const prefix = 'a'.repeat(179);
+        const { url } = await adapter.presignDownload({} as H3Event, {
+            workspaceId: 'ws1', hash, filename: prefix + '📁.txt',
+        });
+        const app = createApp();
+        app.use(downloadHandler);
+        const response = await toWebHandler(app)(new Request('http://localhost' + url));
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-disposition')).toBe(`attachment; filename*=UTF-8''${prefix}`);
+        expect(await response.text()).toBe(payload.toString());
+    });
+
     it('streams download with content-type header', async () => {
         const payload = Buffer.from('download me');
         const hash = makeSha256Hash(payload);
