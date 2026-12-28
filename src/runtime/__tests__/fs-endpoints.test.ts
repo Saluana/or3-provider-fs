@@ -369,6 +369,11 @@ describe('fs upload/download handlers', () => {
         app.use(downloadHandler);
         const request = toWebHandler(app);
         const url = `http://localhost/api/storage/fs/download?token=${encodeURIComponent(token)}`;
+        const reversed = await request(new Request(url, { headers: { range: 'bytes=7-3' } }));
+        expect(reversed.status).toBe(200);
+        expect(reversed.headers.has('content-range')).toBe(false);
+        expect(reversed.headers.get('content-length')).toBe('10');
+        expect(await reversed.text()).toBe('0123456789');
         const partial = await request(new Request(url, { headers: { range: 'bytes=2-4' } }));
         expect(partial.status).toBe(206);
         expect(partial.headers.get('content-range')).toBe('bytes 2-4/10');
