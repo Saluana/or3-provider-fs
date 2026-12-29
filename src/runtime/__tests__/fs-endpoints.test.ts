@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -9,7 +9,7 @@ import { createApp, toWebHandler, type H3Event } from 'h3';
 import downloadHandler from '../server/api/storage/fs/download.get';
 import uploadHandler from '../server/api/storage/fs/upload.put';
 import { resolveFsObjectPath } from '../server/storage/fs-paths';
-import { signFsToken } from '../server/storage/fs-token';
+import { signFsToken, verifyFsToken } from '../server/storage/fs-token';
 import { FsStorageGatewayAdapter } from '../server/storage/fs-storage-gateway-adapter';
 
 const requireCanMock = vi.hoisted(() => vi.fn());
@@ -108,6 +108,29 @@ function createMockEvent(input: {
             res,
         },
     } as unknown as H3Event;
+}
+
+async function waitForFile(path: string): Promise<void> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+        try {
+            await stat(path);
+            return;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    throw new Error(`Timed out waiting for ${path}`);
+}
+
+function useNodeBody(event: H3Event, body: Readable, path: string, headers: Record<string, string>): void {
+    Object.assign(body, {
+        method: 'PUT',
+        url: path,
+        headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value])),
+        connection: { encrypted: false },
+    });
+    event.node.req = body as unknown as typeof event.node.req;
 }
 
 describe('fs upload/download handlers', () => {
@@ -237,6 +260,128 @@ describe('fs upload/download handlers', () => {
         await expect(readFile(target)).resolves.toEqual(payload);
     });
 
+    it('allows only one in-flight allocation for a signed upload capability', async () => {
+        const payload = Buffer.from('single claimed transfer');
+        const hash = makeSha256Hash(payload);
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        }, 300);
+        const path = `/api/storage/fs/upload?token=${encodeURIComponent(token)}`;
+        const headers = { 'content-type': 'text/plain' };
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const claims = verifyFsToken(token);
+        if (claims.op !== 'upload') throw new Error('Expected upload claims');
+        const nonce = claims.transfer_nonce;
+        const firstBody = new PassThrough();
+        const firstEvent = createMockEvent({ method: 'PUT', path, headers });
+        useNodeBody(firstEvent, firstBody, path, headers);
+
+        const firstUpload = uploadHandler(firstEvent);
+        await waitForFile(`${target}.tmp-claim-${nonce}`);
+
+        let replayBodyRead = false;
+        const replayBody = new Readable({
+            read() {
+                replayBodyRead = true;
+                this.push(payload);
+                this.push(null);
+            },
+        });
+        const replayEvent = createMockEvent({ method: 'PUT', path, headers });
+        useNodeBody(replayEvent, replayBody, path, headers);
+        await expect(uploadHandler(replayEvent))
+            .rejects.toMatchObject({ statusCode: 409, statusMessage: 'Upload transfer already claimed' });
+        expect(replayBodyRead).toBe(false);
+
+        firstBody.end(payload);
+        await expect(firstUpload).resolves.toEqual({ ok: true, storage_id: `ws1:${hash}` });
+        await expect(stat(`${target}.tmp-claim-${nonce}`)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(uploadHandler(createMockEvent({ method: 'PUT', path, headers, body: payload })))
+            .resolves.toMatchObject({ ok: true });
+        await expect(readFile(target)).resolves.toEqual(payload);
+    });
+
+    it('releases a reservation on disconnect and allows a fresh reservation after a crash', async () => {
+        const payload = Buffer.from('resumable upload');
+        const hash = makeSha256Hash(payload);
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const headers = { 'content-type': 'text/plain' };
+        const intent = randomUUID();
+        getActiveSyncGatewayAdapterMock.mockReturnValue({
+            reserveUploadIntent: vi.fn(), consumeUploadIntent: vi.fn().mockResolvedValue(undefined),
+        });
+        const sign = (intent_id: string) => signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, intent_id,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        }, 300);
+        const url = (token: string) => '/api/storage/fs/upload?token=' + encodeURIComponent(token);
+        const put = (token: string) => uploadHandler(createMockEvent({
+            method: 'PUT', path: url(token), headers, body: payload,
+        }));
+        const token = sign(intent);
+        const body = new PassThrough();
+        const request = createMockEvent({ method: 'PUT', path: url(token), headers });
+        useNodeBody(request, body, url(token), headers);
+        const interrupted = uploadHandler(request);
+        await once(body, 'resume');
+        await expect(put(sign(intent))).rejects.toMatchObject({ statusCode: 409 });
+        body.destroy(new Error('connection reset'));
+        await expect(interrupted).rejects.toMatchObject({ statusCode: 500 });
+        await expect(put(token)).resolves.toMatchObject({ ok: true });
+
+        // State left on disk by a terminated worker must not be stolen.
+        const abandoned = `${target}.tmp-claim-${intent}`;
+        await writeFile(abandoned, '');
+        await expect(put(token)).rejects.toMatchObject({ statusCode: 409 });
+        await expect(put(sign(randomUUID()))).resolves.toMatchObject({ ok: true });
+        await expect(readFile(target)).resolves.toEqual(payload);
+    });
+
+    it('removes the claim and partial file when the upload deadline aborts the stream', async () => {
+        const hash = makeSha256Hash(Buffer.from('partial upload'));
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: 14,
+        }, 300);
+        const path = '/api/storage/fs/upload?token=' + encodeURIComponent(token);
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const nonce = verifyFsToken(token).transfer_nonce;
+        const request = createMockEvent({ method: 'PUT', path });
+        const body = new PassThrough();
+        useNodeBody(request, body, path, {});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const result = expect(uploadHandler(request)).rejects.toMatchObject({ statusCode: 408 });
+            await once(body, 'resume');
+            body.write('partial');
+            await vi.advanceTimersByTimeAsync(301_000);
+            await result;
+            for (const file of [target, `${target}.tmp-claim-${nonce}`, `${target}.tmp-upload-${nonce}`]) {
+                await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('releases a failed transfer claim so the same upload can retry', async () => {
+        const payload = Buffer.from('retry after hash mismatch');
+        const hash = makeSha256Hash(payload);
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        }, 300);
+        const path = `/api/storage/fs/upload?token=${encodeURIComponent(token)}`;
+        const headers = { 'content-type': 'text/plain' };
+        const tampered = Buffer.from(payload);
+        tampered[0] = tampered[0]! ^ 1;
+
+        await expect(uploadHandler(createMockEvent({ method: 'PUT', path, headers, body: tampered })))
+            .rejects.toMatchObject({ statusCode: 400, statusMessage: 'Hash mismatch' });
+        await expect(uploadHandler(createMockEvent({ method: 'PUT', path, headers, body: payload })))
+            .resolves.toEqual({ ok: true, storage_id: `ws1:${hash}` });
+    });
+
     it('accepts bare sha256 hash tokens and resolves object path safely', async () => {
         const payload = Buffer.from('hello bare hash');
         const bareHash = createHash('sha256').update(payload).digest('hex');
@@ -362,6 +507,134 @@ describe('fs upload/download handlers', () => {
             storage_id: `ws1:${hash}`,
         });
         await expect(readFile(resolveFsObjectPath(storageRoot, 'ws1', hash))).resolves.toEqual(payload);
+    });
+
+    it('consumes a quota reservation before publishing uploaded bytes and preserves commit', async () => {
+        const payload = Buffer.from('quota-backed upload');
+        const hash = makeSha256Hash(payload);
+        const workspaceId = 'ws1';
+        const objectPath = resolveFsObjectPath(storageRoot, workspaceId, hash);
+        const reserveUploadIntent = vi.fn().mockResolvedValue(undefined);
+        const consumeUploadIntent = vi.fn(async () => {
+            if (consumeUploadIntent.mock.calls.length === 1) {
+                await expect(readFile(objectPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        });
+        getActiveSyncGatewayAdapterMock.mockReturnValue({ reserveUploadIntent, consumeUploadIntent });
+        const adapter = new FsStorageGatewayAdapter();
+        const presigned = await adapter.presignUpload({} as H3Event, {
+            workspaceId, hash, sizeBytes: payload.length, mimeType: 'text/plain', workspaceQuotaBytes: 1024,
+        });
+
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: presigned.url, headers: { 'content-type': 'text/plain' }, body: payload,
+        }))).resolves.toEqual({ ok: true, storage_id: presigned.storageId });
+        expect(consumeUploadIntent).toHaveBeenCalledWith(expect.anything(), {
+            intentId: presigned.intentId, workspaceId, hash, mimeType: 'text/plain',
+            sizeBytes: payload.length, storageId: presigned.storageId,
+        });
+        await expect(readFile(objectPath)).resolves.toEqual(payload);
+        await expect(adapter.presignDownload({} as H3Event, { workspaceId, hash }))
+            .rejects.toMatchObject({ statusCode: 404 });
+
+        await adapter.commit({} as H3Event, {
+            workspace_id: workspaceId, hash, intent_id: presigned.intentId,
+            storage_id: presigned.storageId, size_bytes: payload.length, mime_type: 'text/plain',
+        });
+        expect(consumeUploadIntent).toHaveBeenCalledTimes(2);
+        await expect(adapter.presignDownload({} as H3Event, { workspaceId, hash }))
+            .resolves.toMatchObject({ storageId: presigned.storageId });
+    });
+
+    it('only removes the expired transfer while another intent commits the same hash', async () => {
+        const payload = Buffer.from('shared original');
+        const hash = makeSha256Hash(payload);
+        const workspaceId = 'ws1';
+        const target = resolveFsObjectPath(storageRoot, workspaceId, hash);
+        const consumeUploadIntent = vi.fn().mockResolvedValue(undefined);
+        getActiveSyncGatewayAdapterMock.mockReturnValue({
+            reserveUploadIntent: vi.fn().mockResolvedValue(undefined), consumeUploadIntent,
+        });
+        const adapter = new FsStorageGatewayAdapter();
+        const reserve = () => adapter.presignUpload({} as H3Event, {
+            workspaceId, hash, sizeBytes: payload.length, mimeType: 'text/plain', workspaceQuotaBytes: 1024,
+        });
+        const upload = (path: string) => uploadHandler(createMockEvent({
+            method: 'PUT', path, headers: { 'content-type': 'text/plain' }, body: payload,
+        }));
+        const live = await reserve();
+        const expired = await reserve();
+        await upload(live.url);
+
+        // Reopen after publication without relying on any in-memory intent state.
+        const reopened = new FsStorageGatewayAdapter();
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        consumeUploadIntent.mockImplementationOnce(() => {
+            entered.resolve();
+            return resume.promise;
+        });
+        const commit = reopened.commit({} as H3Event, {
+            workspace_id: workspaceId, hash, intent_id: live.intentId, storage_id: live.storageId,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        });
+        await entered.promise;
+        try {
+            consumeUploadIntent.mockRejectedValueOnce({ statusCode: 409 });
+            await expect(upload(expired.url)).rejects.toMatchObject({ statusCode: 409 });
+            await expect(readFile(target)).resolves.toEqual(payload);
+        } finally {
+            resume.resolve();
+            await commit;
+        }
+        consumeUploadIntent.mockRejectedValueOnce({ statusCode: 409 });
+        await expect(upload(expired.url)).rejects.toMatchObject({ statusCode: 409 });
+        await expect(readFile(target)).resolves.toEqual(payload);
+        await expect(reopened.presignDownload({} as H3Event, { workspaceId, hash }))
+            .resolves.toMatchObject({ storageId: live.storageId });
+    });
+
+    it('removes verified bytes when quota reservation consumption fails', async () => {
+        const payload = Buffer.from('expired reservation');
+        const hash = makeSha256Hash(payload);
+        const workspaceId = 'ws1';
+        const objectPath = resolveFsObjectPath(storageRoot, workspaceId, hash);
+        const consumeUploadIntent = vi.fn().mockRejectedValue({
+            statusCode: 409, statusMessage: 'Upload intent expired',
+        });
+        getActiveSyncGatewayAdapterMock.mockReturnValue({
+            reserveUploadIntent: vi.fn().mockResolvedValue(undefined), consumeUploadIntent,
+        });
+        const presigned = await new FsStorageGatewayAdapter().presignUpload({} as H3Event, {
+            workspaceId, hash, sizeBytes: payload.length, mimeType: 'text/plain', workspaceQuotaBytes: 1024,
+        });
+
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: presigned.url, headers: { 'content-type': 'text/plain' }, body: payload,
+        }))).rejects.toMatchObject({ statusCode: 409 });
+        await expect(readFile(objectPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readdir(dirname(objectPath))).resolves.toEqual([]);
+    });
+
+    it('rejects an upload token without an intent when the provider supports reservations', async () => {
+        const payload = Buffer.from('stale upload token');
+        const hash = makeSha256Hash(payload);
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const consumeUploadIntent = vi.fn();
+        getActiveSyncGatewayAdapterMock.mockReturnValue({
+            reserveUploadIntent: vi.fn(), consumeUploadIntent,
+        });
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1',
+            hash, size_bytes: payload.length, mime_type: 'text/plain',
+        }, 300);
+
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: `/api/storage/fs/upload?token=${encodeURIComponent(token)}`,
+            headers: { 'content-type': 'text/plain' }, body: payload,
+        }))).rejects.toMatchObject({ statusCode: 503, statusMessage: 'Upload intent claim required' });
+        expect(consumeUploadIntent).not.toHaveBeenCalled();
+        await expect(readFile(objectPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('downloads a file when the filename limit falls inside an emoji', async () => {
