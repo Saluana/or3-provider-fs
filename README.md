@@ -57,7 +57,7 @@ export default defineNuxtConfig({
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `OR3_STORAGE_FS_ROOT` | **Yes** | — | Absolute path to the storage root directory |
-| `OR3_STORAGE_FS_TOKEN_SECRET` | **Yes** | — | Canonical unpadded base64url encoding of exactly 32 cryptographically random bytes |
+| `OR3_STORAGE_FS_TOKEN_SECRET` | **Yes** | — | At least 32 random bytes encoded as hex or unpadded base64url, including managed Cloud keys |
 | `OR3_STORAGE_FS_URL_TTL_SECONDS` | No | `900` | Token / presigned URL lifetime in seconds (maximum 3600) |
 | `OR3_STRICT_CONFIG` | No | — | Accepted for compatibility with host config. Fs config validation is fail-fast whenever the fs provider is active — missing or invalid required values abort startup in any mode |
 
@@ -66,6 +66,8 @@ Generate the token secret once with a cryptographically secure random source and
 ```bash
 node --input-type=module -e "import { randomBytes } from 'node:crypto'; process.stdout.write(randomBytes(32).toString('base64url'))"
 ```
+
+Before upgrading, check existing keys. Invalid keys stop startup when authenticated FS storage is active. Wizard keys, managed Cloud keys and `openssl rand -hex 32` work unchanged.
 
 Use the same value on every provider instance that must accept the same presigned URLs. To rotate the key, deploy a newly generated value to all instances and restart them together. Rotation invalidates every outstanding presigned URL, so clients must request new URLs afterward.
 
@@ -230,7 +232,7 @@ generator from its pinned host revision before qualification and publication.
 | Problem | Cause | Fix |
 |---|---|---|
 | `Missing OR3_STORAGE_FS_TOKEN_SECRET` | Env var not set | Generate and configure the 32-byte base64url token secret above |
-| `OR3_STORAGE_FS_TOKEN_SECRET must be...` | Secret is weak, malformed, or not canonical base64url | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
+| `OR3_STORAGE_FS_TOKEN_SECRET must be...` | Secret is weak or malformed | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
 | `Storage root not configured` | `OR3_STORAGE_FS_ROOT` missing | Set to an absolute path |
 | `EACCES` / permission denied | Process can't write to root | `chmod`/`chown` the storage directory |
 | `Invalid or expired token` | Token expired or tampered | Client should re-presign; check clocks |

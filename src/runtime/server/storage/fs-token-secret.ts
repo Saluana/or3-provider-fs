@@ -1,25 +1,21 @@
 const TOKEN_SECRET_BYTES = 32;
-const TOKEN_SECRET_BASE64URL_LENGTH = 43;
 const MIN_DISTINCT_SECRET_BYTES = 16;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 const INVALID_TOKEN_SECRET =
-    'OR3_STORAGE_FS_TOKEN_SECRET must be a canonical base64url encoding of 32 cryptographically random bytes.';
+    'OR3_STORAGE_FS_TOKEN_SECRET must be encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
 
-/**
- * Validate the external representation before it is used as an HMAC key.
- * Canonical encoding prevents alternate textual forms, while the diversity
- * floor rejects trivially predictable repeated-byte material.
- */
+// Validate the encoded material, but keep the original HMAC key spelling.
 export function parseFsTokenSecret(value: string): string {
-    if (value.length !== TOKEN_SECRET_BASE64URL_LENGTH || !BASE64URL.test(value)) {
-        throw new Error(INVALID_TOKEN_SECRET);
-    }
-
-    const decoded = Buffer.from(value, 'base64url');
+    const hex = /^[a-f0-9]+$/i.test(value);
+    // The managed Cloud installer prefixes its 43-character key with or3-.
+    const material = value.length === 47 && value.startsWith('or3-') ? value.slice(4) : value;
+    const encoding = hex ? 'hex' : 'base64url';
+    const decoded = Buffer.from(material, encoding);
     if (
-        decoded.length !== TOKEN_SECRET_BYTES ||
-        decoded.toString('base64url') !== value ||
+        !BASE64URL.test(material) ||
+        decoded.length < TOKEN_SECRET_BYTES ||
+        decoded.toString(encoding) !== (hex ? material.toLowerCase() : material) ||
         new Set(decoded).size < MIN_DISTINCT_SECRET_BYTES
     ) {
         throw new Error(INVALID_TOKEN_SECRET);
