@@ -17,6 +17,7 @@ import { pipeline } from 'node:stream/promises';
 import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
+import { getActiveSyncGatewayAdapter } from '~~/server/sync/gateway/registry';
 import { createFsHashDigestVerifier } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
 import { resolveFsObjectPath } from '../../../storage/fs-paths';
@@ -103,6 +104,15 @@ export default eventHandler(async (event) => {
         }
     }
 
+    const sync = getActiveSyncGatewayAdapter();
+    const supportsIntents = Boolean(sync?.reserveUploadIntent && sync.consumeUploadIntent);
+    if (!supportsIntents && (claims.intent_id !== undefined || sync?.reserveUploadIntent || sync?.consumeUploadIntent)) {
+        throw createError({ statusCode: 503, statusMessage: 'Upload intent consumption requires sync-provider support' });
+    }
+    if (supportsIntents && !claims.intent_id) {
+        throw createError({ statusCode: 503, statusMessage: 'Upload intent claim required' });
+    }
+
     // Atomic write: temp → rename
     const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const bodyStream = getRequestBodyStream(event);
@@ -110,6 +120,7 @@ export default eventHandler(async (event) => {
 
     const digest = createFsHashDigestVerifier(claims.hash);
     const maxBytes = claims.size_bytes;
+    const storageId = `${claims.workspace_id}:${claims.hash}`;
     let writtenBytes = 0;
     const verifier = new Transform({
         transform(chunk, _encoding, callback) {
@@ -133,6 +144,24 @@ export default eventHandler(async (event) => {
         if (!digest.finalize()) {
             throw new UploadValidationError(400, 'Hash mismatch');
         }
+        if (writtenBytes !== maxBytes) {
+            throw new UploadValidationError(400, 'Payload size mismatch');
+        }
+
+        // A quota-backed upload must become a retained charge before its
+        // verified bytes become durable. Exact consumption is idempotent, so
+        // commit can repeat it before publishing the sidecar and an upload can
+        // be retried if publication fails after consumption.
+        if (supportsIntents) {
+            await sync!.consumeUploadIntent!(event, {
+                intentId: claims.intent_id!,
+                workspaceId: claims.workspace_id,
+                hash: claims.hash,
+                mimeType: claims.mime_type!,
+                sizeBytes: writtenBytes,
+                storageId,
+            });
+        }
 
         await rename(temp, target);
     } catch (err) {
@@ -141,8 +170,11 @@ export default eventHandler(async (event) => {
         if (err instanceof UploadValidationError) {
             throw createError({ statusCode: err.statusCode, statusMessage: err.message });
         }
+        if (err && typeof err === 'object' && typeof (err as { statusCode?: unknown }).statusCode === 'number') {
+            throw err;
+        }
         throw createError({ statusCode: 500, statusMessage: 'Write failed' });
     }
 
-    return { ok: true, storage_id: `${claims.workspace_id}:${claims.hash}` };
+    return { ok: true, storage_id: storageId };
 });
