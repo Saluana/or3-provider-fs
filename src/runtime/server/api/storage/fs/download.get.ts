@@ -12,7 +12,7 @@ import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
+import { encodeDownloadFilename, openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 import { applyDownloadRange } from '../../../storage/download-range';
 
 function sendStream(event: H3Event, stream: Readable) {
@@ -85,12 +85,9 @@ export default eventHandler(async (event) => {
     const filename = (claims.filename ?? 'download')
         .replace(/[\u0000-\u001f\u007f]/g, '_')
         .replace(/[\\/]+/g, '_')
-        .slice(0, 180)
-        // The filename limit can split a surrogate pair here or during presign.
-        // Unicode mode matches lone surrogates only, leaving complete pairs intact.
-        .replace(/[\uD800-\uDFFF]/gu, '') || 'download';
+        .slice(0, 180);
     setResponseHeader(event, 'Content-Type', safeMime);
-    setResponseHeader(event, 'Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    setResponseHeader(event, 'Content-Disposition', `${disposition}; filename*=UTF-8''${encodeDownloadFilename(filename)}`);
     setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
     setResponseHeader(event, 'Cache-Control', 'private, no-store');
 

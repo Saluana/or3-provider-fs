@@ -20,6 +20,7 @@ import type { ExternalStorageGenerationUploadIntent, ExternalStorageGenerationUp
 import { createFsGenerationTokenCodec, type FsGenerationTokenClaims } from './fs-generation-token';
 import { FsGenerationStore, type FsGenerationSpec } from './fs-generations';
 import { parseFsHash } from './fs-hash';
+import { encodeDownloadFilename } from './fs-paths';
 import { createFsReclamationHandler } from './fs-reclamation';
 
 export interface FsGenerationDependencies {
@@ -253,7 +254,7 @@ export function createFsGenerationGateway(options: { enabled?: boolean; resolve:
             const policy = resolveDownloadPolicy({ fileKind: target.metadata.fileKind, mimeType: target.metadata.mimeType,
                 filename: target.metadata.name, requestedDisposition: claims.disposition });
             setResponseHeader(event, 'Content-Type', policy.mimeType);
-            setResponseHeader(event, 'Content-Disposition', `${policy.disposition}; filename*=UTF-8''${encodeURIComponent(policy.filename)}`);
+            setResponseHeader(event, 'Content-Disposition', `${policy.disposition}; filename*=UTF-8''${encodeDownloadFilename(policy.filename)}`);
             setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
             setResponseHeader(event, 'Cache-Control', 'private, no-store');
             // sendStream resolves before consumption in h3's web adapter. The
