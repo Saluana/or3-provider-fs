@@ -4,9 +4,11 @@ Filesystem storage provider for [OR3 Chat](https://github.com/or3-chat/or3-chat)
 
 Requires **Node.js 24.22.1 or newer on the 24.x line**, matching OR3 Chat. Development and CI pin **24.22.1** in `.node-version`.
 
-## 0.0.21 release notes
+## 0.0.22 release notes
 
-Downloads preserve reserved characters in UTF-8 filenames. Upload requests with an empty MIME type now fail before reserving storage.
+**Check your signing key before upgrading.** Startup now stops if `OR3_STORAGE_FS_TOKEN_SECRET` has fewer than 32 characters, repeats a few characters, or is a documentation placeholder. Keys from the wizard, managed Cloud or `openssl rand` work unchanged.
+
+Each upload reservation allows one active transfer, and verified uploads stay charged to storage even if they are never committed. Legacy MD5 uploads can create a file but never replace one. Upload URLs issued before the upgrade stop working, so clients must request new ones.
 
 ## What It Does
 
