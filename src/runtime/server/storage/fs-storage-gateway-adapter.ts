@@ -286,12 +286,18 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
             ttl,
         );
 
+        // Preserve the committed spelling for callers comparing exact IDs.
+        // Legacy uploads can carry bare hex even when the lookup is canonical.
+        const prefix = `${input.workspaceId}:`;
+        const storageId = input.storageId?.startsWith(prefix) &&
+            parseFsHash(input.storageId.slice(prefix.length))?.canonical === parsedHash.canonical
+            ? input.storageId : prefix + parsedHash.canonical;
         return {
             ...(verifiedContent ? { verifiedContent } : {}),
             url: `/api/storage/fs/download?token=${encodeURIComponent(token)}`,
             method: 'GET',
             expiresAt: Date.now() + ttl * 1000,
-            storageId: `${input.workspaceId}:${parsedHash.canonical}`,
+            storageId,
         };
     }
 
