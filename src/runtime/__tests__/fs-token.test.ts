@@ -26,6 +26,7 @@ describe('fs-token', () => {
                 workspace_id: 'ws1',
                 user_id: 'user-1',
                 hash: HASH,
+                intent_id: 'a50bde90-5ef7-46d9-9bcd-cba3b25b2e57',
                 size_bytes: 1024,
                 mime_type: 'image/png',
             },
@@ -36,6 +37,7 @@ describe('fs-token', () => {
         expect(claims.workspace_id).toBe('ws1');
         expect(claims.user_id).toBe('user-1');
         expect(claims.hash).toBe(HASH);
+        expect(claims.intent_id).toBe('a50bde90-5ef7-46d9-9bcd-cba3b25b2e57');
         expect(claims.size_bytes).toBe(1024);
         expect(claims.mime_type).toBe('image/png');
         expect(claims.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
@@ -125,5 +127,13 @@ describe('fs-token', () => {
             { algorithm: 'HS256', expiresIn: 300 },
         );
         expect(() => verifyFsToken(malformedToken)).toThrow('Missing size_bytes claim');
+    });
+
+    it('rejects a malformed upload intent claim', () => {
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH,
+            intent_id: 'not-an-intent', size_bytes: 1, mime_type: 'text/plain',
+        }, 300);
+        expect(() => verifyFsToken(token)).toThrow('Invalid intent_id claim');
     });
 });

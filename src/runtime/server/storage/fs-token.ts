@@ -13,6 +13,7 @@ export interface FsStorageTokenPayload {
     workspace_id: string;
     user_id: string;
     hash: string;
+    intent_id?: string;
     size_bytes?: number;
     mime_type?: string;
     disposition?: 'inline' | 'attachment';
@@ -20,6 +21,7 @@ export interface FsStorageTokenPayload {
 }
 
 const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9_-]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function getSecret(): string {
     const secret = process.env.OR3_STORAGE_FS_TOKEN_SECRET;
@@ -51,6 +53,13 @@ function assertTokenPayload(
         throw new Error('Invalid hash');
     }
 
+    if (
+        candidate.intent_id !== undefined &&
+        (candidate.op !== 'upload' || typeof candidate.intent_id !== 'string' || !UUID.test(candidate.intent_id))
+    ) {
+        throw new Error('Invalid intent_id claim');
+    }
+
     const sizeBytes = candidate.size_bytes;
     if (candidate.op === 'upload' && sizeBytes === undefined) {
         throw new Error('Missing size_bytes claim');
@@ -68,6 +77,9 @@ function assertTokenPayload(
         (typeof candidate.mime_type !== 'string' || candidate.mime_type.trim().length === 0)
     ) {
         throw new Error('Invalid mime_type claim');
+    }
+    if (candidate.intent_id !== undefined && candidate.mime_type === undefined) {
+        throw new Error('Missing mime_type claim');
     }
 
     if (
