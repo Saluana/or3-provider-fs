@@ -60,7 +60,6 @@ jobs:
       - name: Prepare pinned SQLite integration dependency
         working-directory: sqlite
         run: bun install --frozen-lockfile
-      - run: npm install --global npm@11
       - run: bun install --frozen-lockfile
       - name: Check generated host contract fixture
         run: |
@@ -135,7 +134,7 @@ jobs:
         with:
           node-version: "24.22.1"
           registry-url: https://registry.npmjs.org
-      - run: npm install --global npm@11
+      # Keep this OIDC-authorized job free of runtime npm package installation.
       - name: Publish immutable package
         run: |
           set -euo pipefail
