@@ -1,14 +1,14 @@
 /**
  * PUT /api/storage/fs/upload?token=...
  *
- * Receives a binary body and writes it atomically to the filesystem
- * using temp-file + rename. Token is verified for operation scope,
+ * Receives a binary body and publishes it immutably to the filesystem
+ * using a temp file and exclusive link. Token is verified for operation scope,
  * workspace, hash, and optional size constraint.
  */
 import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, unlink } from 'node:fs/promises';
+import { link, mkdir, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -17,9 +17,9 @@ import { pipeline } from 'node:stream/promises';
 import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
-import { createFsHashDigestVerifier } from '../../../storage/fs-hash';
+import { createFsHashDigestVerifier, requireFsUploadHash } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { resolveFsObjectPath } from '../../../storage/fs-paths';
+import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 
 class UploadValidationError extends Error {
     statusCode: number;
@@ -55,6 +55,26 @@ function getRequestBodyStream(event: H3Event): Readable | null {
     return null;
 }
 
+async function existingObjectMatches(root: string, target: string, hash: string, expectedSize: number): Promise<boolean> {
+    let file;
+    try {
+        file = await openFsObjectForDownload(root, target);
+    } catch {
+        return false;
+    }
+
+    try {
+        if ((await file.stat()).size !== expectedSize) return false;
+        const digest = createFsHashDigestVerifier(hash);
+        for await (const chunk of file.createReadStream({ autoClose: false })) {
+            digest.update(chunk);
+        }
+        return digest.finalize();
+    } finally {
+        await file.close();
+    }
+}
+
 export default eventHandler(async (event) => {
     const token = String(getQuery(event).token || '');
     if (!token) throw createError({ statusCode: 400, statusMessage: 'Missing token' });
@@ -88,9 +108,16 @@ export default eventHandler(async (event) => {
     if (!root) throw createError({ statusCode: 500, statusMessage: 'Storage root not configured' });
     if (!isAbsolute(root)) throw createError({ statusCode: 500, statusMessage: 'Storage root must be absolute' });
 
+    let uploadHash: string;
+    try {
+        uploadHash = requireFsUploadHash(claims.hash).canonical;
+    } catch {
+        throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
+    }
+
     let target: string;
     try {
-        target = resolveFsObjectPath(root, claims.workspace_id, claims.hash);
+        target = resolveFsObjectPath(root, claims.workspace_id, uploadHash);
     } catch {
         throw createError({ statusCode: 400, statusMessage: 'Invalid path parameters' });
     }
@@ -103,12 +130,12 @@ export default eventHandler(async (event) => {
         }
     }
 
-    // Atomic write: temp → rename
+    // Immutable publication: verified temp → exclusive target link
     const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const bodyStream = getRequestBodyStream(event);
     if (!bodyStream) throw createError({ statusCode: 400, statusMessage: 'Missing upload body' });
 
-    const digest = createFsHashDigestVerifier(claims.hash);
+    const digest = createFsHashDigestVerifier(uploadHash);
     const maxBytes = claims.size_bytes;
     let writtenBytes = 0;
     const verifier = new Transform({
@@ -134,7 +161,15 @@ export default eventHandler(async (event) => {
             throw new UploadValidationError(400, 'Hash mismatch');
         }
 
-        await rename(temp, target);
+        try {
+            await link(temp, target);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            if (!(await existingObjectMatches(root, target, uploadHash, writtenBytes))) {
+                throw new UploadValidationError(409, 'Object already exists with different content');
+            }
+        }
+        await unlink(temp);
     } catch (err) {
         // Clean up temp on failure
         await unlink(temp).catch(() => {});

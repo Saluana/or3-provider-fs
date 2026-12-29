@@ -71,7 +71,7 @@ Client (FileTransferQueue)
   │   /api/storage/fs/upload?token=...
   │
   ├─ PUT  /api/storage/fs/upload?token=...  ──► upload.put.ts
-  │   verifies token + hash digest, atomic     temp file → rename
+  │   verifies token + hash digest, atomic     temp file → exclusive link
   │   write                                    returns { ok, storage_id }
   │
   ├─ POST /api/storage/presign-download  ──► FsStorageGatewayAdapter.presignDownload()
@@ -88,19 +88,19 @@ Client (FileTransferQueue)
 $OR3_STORAGE_FS_ROOT/
   workspaces/
     <workspaceId>/
-      sha256_<hex>      ← content-addressed blob (md5_<hex> for md5: hashes)
+      sha256_<hex>      ← content-addressed blob (md5_<hex> for legacy reads)
       sha256_<hex>.meta.json  ← upload commit sidecar
 ```
 
 ### Security
 
-- **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes must be canonical `sha256:<hex>` or `md5:<hex>` forms and are normalized to safe file keys.
+- **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes are normalized to safe file keys. New uploads require SHA-256 identities, while existing MD5 objects remain available through legacy read paths.
 - **Short-lived tokens**: presigned URLs expire after `OR3_STORAGE_FS_URL_TTL_SECONDS` (default 15 min, maximum 1 hour).
 - **Operation scope**: upload tokens can't be used for download and vice versa.
 - **User scope**: each transfer checks the token subject, active workspace, and current membership before opening the file or reading the upload body.
 - **Committed downloads**: the host endpoint requires live canonical workspace metadata; this adapter additionally requires both the blob and its `.meta.json` commit sidecar. Pending or soft-deleted files return not found.
-- **Atomic writes**: files are written to a temp path first, then renamed to prevent partial-upload corruption.
-- **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed hash before rename (400 `Hash mismatch`).
+- **Immutable publication**: files are written to a temp path and exclusively linked into place. Existing objects are never replaced; exact SHA-256 retries succeed only after the stored bytes are reverified.
+- **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed SHA-256 hash before publication (400 `Hash mismatch`).
 - **Empty files**: a zero-byte upload is valid when its token claims size `0` and the empty-body hash.
 - **MIME enforcement**: when the token carries a `mime_type` claim, the upload `Content-Type` must match it (415).
 - **Safe downloads**: generic or active content is returned as an `application/octet-stream` attachment with `X-Content-Type-Options: nosniff`; only supported raster images and PDFs may remain inline.

@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApp, toWebHandler, type H3Event } from 'h3';
 import downloadHandler from '../server/api/storage/fs/download.get';
 import uploadHandler from '../server/api/storage/fs/upload.put';
-import { resolveFsObjectPath } from '../server/storage/fs-paths';
+import { getFsObjectMetadataPath, resolveFsObjectPath } from '../server/storage/fs-paths';
 import { signFsToken } from '../server/storage/fs-token';
 import { FsStorageGatewayAdapter } from '../server/storage/fs-storage-gateway-adapter';
 
@@ -191,6 +191,25 @@ describe('fs upload/download handlers', () => {
         });
     });
 
+    it.each(['canonical', 'bare'] as const)('rejects a valid %s MD5 upload token', async format => {
+        const payload = Buffer.from('valid MD5 payload');
+        const digest = createHash('md5').update(payload).digest('hex');
+        const hash = format === 'canonical' ? `md5:${digest}` : digest;
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: payload.length,
+        }, 300);
+
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT',
+            path: `/api/storage/fs/upload?token=${encodeURIComponent(token)}`,
+            body: payload,
+        }))).rejects.toMatchObject({
+            statusCode: 400,
+            statusMessage: 'Upload hash must use SHA-256',
+        });
+        await expect(readFile(resolveFsObjectPath(storageRoot, 'ws1', hash))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
     it('accepts bare sha256 hash tokens and resolves object path safely', async () => {
         const payload = Buffer.from('hello bare hash');
         const bareHash = createHash('sha256').update(payload).digest('hex');
@@ -220,6 +239,52 @@ describe('fs upload/download handlers', () => {
 
         const objectPath = resolveFsObjectPath(storageRoot, 'ws1', bareHash);
         await expect(readFile(objectPath)).resolves.toEqual(payload);
+    });
+
+    it('keeps a published SHA-256 object immutable while allowing exact retries', async () => {
+        const payload = Buffer.from('idempotent upload');
+        const hash = makeSha256Hash(payload);
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: payload.length,
+        }, 300);
+        const upload = () => uploadHandler(createMockEvent({
+            method: 'PUT', path: `/api/storage/fs/upload?token=${encodeURIComponent(token)}`, body: payload,
+        }));
+
+        await expect(upload()).resolves.toMatchObject({ ok: true });
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const adapter = new FsStorageGatewayAdapter();
+        await adapter.commit({} as H3Event, { workspace_id: 'ws1', hash });
+        const markerPath = getFsObjectMetadataPath(objectPath);
+        const before = await stat(objectPath);
+        const marker = await readFile(markerPath);
+
+        await expect(upload()).resolves.toMatchObject({ ok: true });
+        expect((await stat(objectPath)).ino).toBe(before.ino);
+        await expect(readFile(objectPath)).resolves.toEqual(payload);
+        await expect(readFile(markerPath)).resolves.toEqual(marker);
+    });
+
+    it('does not replace a committed object whose bytes fail the SHA-256 identity', async () => {
+        const payload = Buffer.from('expected upload');
+        const existing = Buffer.from('wrong content!!');
+        const hash = makeSha256Hash(payload);
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(objectPath), { recursive: true });
+        await writeFile(objectPath, existing);
+        const adapter = new FsStorageGatewayAdapter();
+        await adapter.commit({} as H3Event, { workspace_id: 'ws1', hash });
+        const markerPath = getFsObjectMetadataPath(objectPath);
+        const marker = await readFile(markerPath);
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: payload.length,
+        }, 300);
+
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: `/api/storage/fs/upload?token=${encodeURIComponent(token)}`, body: payload,
+        }))).rejects.toMatchObject({ statusCode: 409, statusMessage: 'Object already exists with different content' });
+        await expect(readFile(objectPath)).resolves.toEqual(existing);
+        await expect(readFile(markerPath)).resolves.toEqual(marker);
     });
 
     it('reads a committed chat attachment using the bare hash storage ID returned by upload', async () => {

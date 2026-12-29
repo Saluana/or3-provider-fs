@@ -31,7 +31,7 @@ import {
     openFsObjectForDownload,
     resolveFsObjectPath,
 } from './fs-paths';
-import { createFsHashDigestVerifier, parseFsHash, requireFsHash } from './fs-hash';
+import { createFsHashDigestVerifier, parseFsHash, requireFsHash, requireFsUploadHash } from './fs-hash';
 import { signFsToken } from './fs-token';
 
 const SAFE_INLINE_MIME_TYPES = new Set([
@@ -166,7 +166,11 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         event: H3Event,
         input: PresignUploadRequest,
     ): Promise<PresignUploadResponse> {
-        requireFsHash(input.hash);
+        try {
+            requireFsUploadHash(input.hash);
+        } catch {
+            throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
+        }
         assertValidWorkspaceId(input.workspaceId);
         if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0) {
             throw createError({ statusCode: 400, statusMessage: 'Upload size must be a nonnegative safe integer' });

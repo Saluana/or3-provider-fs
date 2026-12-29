@@ -80,6 +80,14 @@ export function requireFsHash(hash: string): ParsedFsHash {
     return parsed;
 }
 
+export function requireFsUploadHash(hash: string): ParsedFsHash {
+    const parsed = requireFsHash(hash);
+    if (parsed.algorithm !== 'sha256') {
+        throw new Error('Upload hash must use SHA-256');
+    }
+    return parsed;
+}
+
 export function createFsHashDigestVerifier(hash: string): {
     update: (chunk: Uint8Array) => void;
     finalize: () => boolean;
