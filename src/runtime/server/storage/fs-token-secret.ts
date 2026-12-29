@@ -3,7 +3,7 @@ const MIN_DISTINCT_SECRET_BYTES = 16;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 const INVALID_TOKEN_SECRET =
-    'OR3_STORAGE_FS_TOKEN_SECRET must be encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
+    'OR3_STORAGE_FS_TOKEN_SECRET must encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
 
 // Validate the encoded material, but keep the original HMAC key spelling.
 export function parseFsTokenSecret(value: string): string {

@@ -4,7 +4,7 @@ import { resolveFsUrlTtlSeconds, validateFsStorageConfig } from '../server/stora
 
 const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const INVALID_SECRET_MESSAGE =
-    'OR3_STORAGE_FS_TOKEN_SECRET must be encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
+    'OR3_STORAGE_FS_TOKEN_SECRET must encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
 
 function makeRuntimeConfig(overrides: Record<string, unknown> = {}): ReturnType<typeof useRuntimeConfig> {
     return {
@@ -82,6 +82,10 @@ describe('fs-config', () => {
     it.each([
         ['CI placeholder', 'ci-only-storage-secret-0123456789abcdef0123456789abcdef'],
         ['single UUID', randomUUID()],
+        ['isolation fixture', 'disposable-fixture-signing-key-0123456789'],
+        ['provider docs', 'replace-with-32+-char-random-secret'],
+        ['environment docs', 'replace-with-a-long-random-secret'],
+        ['provider list', 'replace-with-random-secret'],
         ['short hex', randomBytes(24).toString('hex')],
         ['repeated hex', 'ab'.repeat(32)],
         ['short secret', 'dictionary-word'],

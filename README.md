@@ -232,7 +232,7 @@ generator from its pinned host revision before qualification and publication.
 | Problem | Cause | Fix |
 |---|---|---|
 | `Missing OR3_STORAGE_FS_TOKEN_SECRET` | Env var not set | Generate and configure the 32-byte base64url token secret above |
-| `OR3_STORAGE_FS_TOKEN_SECRET must be...` | Secret is weak or malformed | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
+| `OR3_STORAGE_FS_TOKEN_SECRET must encode...` | Secret is weak or malformed | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
 | `Storage root not configured` | `OR3_STORAGE_FS_ROOT` missing | Set to an absolute path |
 | `EACCES` / permission denied | Process can't write to root | `chmod`/`chown` the storage directory |
 | `Invalid or expired token` | Token expired or tampered | Client should re-presign; check clocks |
