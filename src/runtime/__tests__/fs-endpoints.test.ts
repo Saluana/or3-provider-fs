@@ -289,6 +289,32 @@ describe('fs upload/download handlers', () => {
         await expect(readFile(target)).resolves.toEqual(payload);
     });
 
+    it('removes the claim and partial file when the upload deadline aborts the stream', async () => {
+        const hash = makeSha256Hash(Buffer.from('partial upload'));
+        const token = signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: 14,
+        }, 300);
+        const path = '/api/storage/fs/upload?token=' + encodeURIComponent(token);
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const nonce = verifyFsToken(token).transfer_nonce;
+        const request = createMockEvent({ method: 'PUT', path });
+        const body = new PassThrough();
+        useNodeBody(request, body, path, {});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const result = expect(uploadHandler(request)).rejects.toMatchObject({ statusCode: 408 });
+            await once(body, 'resume');
+            body.write('partial');
+            await vi.advanceTimersByTimeAsync(301_000);
+            await result;
+            for (const file of [target, `${target}.tmp-claim-${nonce}`, `${target}.tmp-upload-${nonce}`]) {
+                await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('releases a failed transfer claim so the same upload can retry', async () => {
         const payload = Buffer.from('retry after hash mismatch');
         const hash = makeSha256Hash(payload);
