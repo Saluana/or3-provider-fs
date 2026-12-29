@@ -102,3 +102,9 @@ export function resolveFsObjectPath(root: string, workspaceId: string, hash: str
 export function getFsObjectMetadataPath(objectPath: string): string {
     return `${objectPath}.meta.json`;
 }
+
+/** RFC 8187 filename* excludes these extra characters left by encodeURIComponent. */
+export function encodeDownloadFilename(filename: string): string {
+    return encodeURIComponent(filename.replace(/[\uD800-\uDFFF]/gu, '') || 'download')
+        .replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+}

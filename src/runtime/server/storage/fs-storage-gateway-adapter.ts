@@ -189,7 +189,8 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
             throw createError({ statusCode: 503, statusMessage: 'Atomic upload quota reservations require sync-provider support' });
         }
         const intentId = supportsIntents ? randomUUID() : undefined;
-        const mimeType = input.mimeType.split(';', 1)[0]!.trim().toLowerCase();
+        const mimeType = typeof input.mimeType === 'string' ? input.mimeType.split(';', 1)[0]!.trim().toLowerCase() : '';
+        if (!mimeType) throw createError({ statusCode: 400, statusMessage: 'Invalid mime_type' });
         if (intentId) {
             await sync!.reserveUploadIntent!(event, {
                 intentId, workspaceId: input.workspaceId, hash: input.hash,
