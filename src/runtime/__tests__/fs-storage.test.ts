@@ -126,6 +126,10 @@ describe('FsStorageGatewayAdapter', () => {
                 workspaceId, hash: HASH_A, mimeType: 'text/plain; charset=utf-8', sizeBytes: 3, workspaceQuotaBytes: 10,
             });
             expect(upload.intentId).toEqual(expect.any(String));
+            const uploadToken = new URL(upload.url, 'http://localhost').searchParams.get('token');
+            expect(verifyFsToken(uploadToken!)).toMatchObject({
+                op: 'upload', intent_id: upload.intentId, transfer_nonce: expect.any(String),
+            });
             expect(reserveUploadIntent).toHaveBeenCalledWith(mockEvent, {
                 intentId: upload.intentId, workspaceId, hash: HASH_A, mimeType: 'text/plain', sizeBytes: 3,
                 workspaceQuotaBytes: 10, expiresAt: Math.floor(upload.expiresAt! / 1000),

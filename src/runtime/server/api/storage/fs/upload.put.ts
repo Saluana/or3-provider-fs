@@ -8,7 +8,7 @@
 import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -103,10 +103,49 @@ export default eventHandler(async (event) => {
         }
     }
 
-    // Atomic write: temp → rename
-    const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const transferIdentity = claims.intent_id
+        ? `${claims.intent_id}-${claims.transfer_nonce}`
+        : claims.transfer_nonce;
+    const claimPath = `${target}.tmp-claim-${transferIdentity}`;
+    const temp = `${target}.tmp-upload-${claims.transfer_nonce}`;
+
+    await mkdir(dirname(target), { recursive: true });
+    let claimCreated = false;
+    try {
+        const claim = await open(claimPath, 'wx', 0o600);
+        claimCreated = true;
+        try {
+            await claim.writeFile(JSON.stringify({
+                intent_id: claims.intent_id,
+                transfer_nonce: claims.transfer_nonce,
+                expires_at: claims.exp,
+            }));
+            await claim.sync();
+        } finally {
+            await claim.close();
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw createError({ statusCode: 409, statusMessage: 'Upload transfer already claimed' });
+        }
+        if (claimCreated) await unlink(claimPath).catch(() => undefined);
+        throw createError({ statusCode: 500, statusMessage: 'Unable to claim upload transfer' });
+    }
+
     const bodyStream = getRequestBodyStream(event);
-    if (!bodyStream) throw createError({ statusCode: 400, statusMessage: 'Missing upload body' });
+    if (!bodyStream) {
+        await unlink(claimPath).catch(() => undefined);
+        throw createError({ statusCode: 400, statusMessage: 'Missing upload body' });
+    }
+
+    const deadlineMs = claims.exp * 1000 - Date.now();
+    if (deadlineMs <= 0) {
+        await unlink(claimPath).catch(() => undefined);
+        throw createError({ statusCode: 403, statusMessage: 'Invalid or expired token' });
+    }
+    const deadline = new AbortController();
+    const deadlineTimer = setTimeout(() => deadline.abort(), deadlineMs);
+    deadlineTimer.unref();
 
     const digest = createFsHashDigestVerifier(claims.hash);
     const maxBytes = claims.size_bytes;
@@ -126,9 +165,10 @@ export default eventHandler(async (event) => {
         },
     });
 
-    await mkdir(dirname(target), { recursive: true });
     try {
-        await pipeline(bodyStream, verifier, createWriteStream(temp, { flags: 'wx' }));
+        await pipeline(bodyStream, verifier, createWriteStream(temp, { flags: 'wx', mode: 0o600 }), {
+            signal: deadline.signal,
+        });
 
         if (!digest.finalize()) {
             throw new UploadValidationError(400, 'Hash mismatch');
@@ -136,13 +176,25 @@ export default eventHandler(async (event) => {
 
         await rename(temp, target);
     } catch (err) {
-        // Clean up temp on failure
         await unlink(temp).catch(() => {});
+        await unlink(claimPath).catch(() => {});
+        if (deadline.signal.aborted) {
+            throw createError({ statusCode: 408, statusMessage: 'Upload expired' });
+        }
         if (err instanceof UploadValidationError) {
             throw createError({ statusCode: err.statusCode, statusMessage: err.message });
         }
         throw createError({ statusCode: 500, statusMessage: 'Write failed' });
+    } finally {
+        clearTimeout(deadlineTimer);
     }
+
+    // Keep the one-time claim until the signed capability expires. The timer
+    // only reclaims the tiny marker; the JWT deadline remains authoritative.
+    const claimCleanupTimer = setTimeout(() => {
+        void unlink(claimPath).catch(() => undefined);
+    }, Math.max(1, claims.exp * 1000 - Date.now()));
+    claimCleanupTimer.unref();
 
     return { ok: true, storage_id: `${claims.workspace_id}:${claims.hash}` };
 });
