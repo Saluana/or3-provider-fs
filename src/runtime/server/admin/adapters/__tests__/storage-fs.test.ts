@@ -14,6 +14,7 @@ vi.mock('~~/server/sync/gateway/registry', () => ({
 const HASH_A = `sha256:${'a'.repeat(64)}`;
 const HASH_B = `sha256:${'b'.repeat(64)}`;
 const HASH_C = `sha256:${'c'.repeat(64)}`;
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const context = { session: { workspace: { id: 'ws1' } } } as ProviderActionContext;
 let root: string;
 
@@ -54,7 +55,7 @@ describe('fsStorageAdminAdapter', () => {
         await mkdir(join(root, 'workspaces', 'ws1'), { recursive: true });
         getActiveSyncGatewayAdapterMock.mockReset().mockReturnValue({ pull: vi.fn() });
         process.env.OR3_STORAGE_FS_ROOT = root;
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'x'.repeat(32);
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = TEST_SECRET;
         (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
             auth: { enabled: true, strict: false },
             storage: { enabled: true, provider: 'fs' },

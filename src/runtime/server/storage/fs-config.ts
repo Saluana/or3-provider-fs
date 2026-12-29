@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { parseFsTokenSecret } from './fs-token-secret';
 
 export interface FsStorageConfig {
     authEnabled: boolean;
@@ -94,8 +95,12 @@ export function validateFsStorageConfig(
 
     if (!config.tokenSecret) {
         errors.push('Missing OR3_STORAGE_FS_TOKEN_SECRET.');
-    } else if (config.tokenSecret.length < 32) {
-        warnings.push('OR3_STORAGE_FS_TOKEN_SECRET should be at least 32 characters.');
+    } else {
+        try {
+            parseFsTokenSecret(config.tokenSecret);
+        } catch (error) {
+            errors.push(error instanceof Error ? error.message : 'Invalid OR3_STORAGE_FS_TOKEN_SECRET.');
+        }
     }
 
     return {

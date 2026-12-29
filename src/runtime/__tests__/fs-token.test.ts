@@ -5,7 +5,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { signFsToken, verifyFsToken } from '../server/storage/fs-token';
 
-const TEST_SECRET = 'test-secret-for-unit-tests';
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const ROTATED_SECRET = 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8';
+const INVALID_SECRET_MESSAGE =
+    'OR3_STORAGE_FS_TOKEN_SECRET must be a random value of at least 32 characters. Generate one with openssl rand -hex 32 and restart all instances.';
 const HASH = `sha256:${'a'.repeat(64)}`;
 
 describe('fs-token', () => {
@@ -85,13 +88,29 @@ describe('fs-token', () => {
         vi.useRealTimers();
     });
 
-    it('rejects token signed with wrong secret', () => {
+    it('invalidates old tokens on rotation and accepts newly issued tokens', () => {
         const token = signFsToken(
             { op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH, size_bytes: 1 },
             300,
         );
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'different-secret';
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = ROTATED_SECRET;
         expect(() => verifyFsToken(token)).toThrow();
+
+        const rotatedToken = signFsToken(
+            { op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH, size_bytes: 1 },
+            300,
+        );
+        expect(verifyFsToken(rotatedToken).op).toBe('upload');
+    });
+
+    it.each([
+        ['short secret', 'dictionary-word'],
+        ['low-diversity key', Buffer.alloc(32).toString('base64url')],
+    ])('refuses to sign with a %s', (_case, secret) => {
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = secret;
+        expect(() =>
+            signFsToken({ op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH, size_bytes: 1 }, 300),
+        ).toThrow(INVALID_SECRET_MESSAGE);
     });
 
     it('throws when secret is not configured (sign)', () => {

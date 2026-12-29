@@ -32,7 +32,7 @@ vi.mock('~~/server/sync/gateway/registry', () => ({
 const membership = vi.hoisted(() => vi.fn());
 vi.mock('~~/server/auth/store/registry', () => ({ getAuthWorkspaceStore: () => ({ listUserWorkspaces: membership }) }));
 
-const TEST_SECRET = 'endpoint-test-secret';
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 
 let storageRoot: string;
 

@@ -1,5 +1,10 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, it, expect, afterEach } from 'vitest';
 import { resolveFsUrlTtlSeconds, validateFsStorageConfig } from '../server/storage/fs-config';
+
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const INVALID_SECRET_MESSAGE =
+    'OR3_STORAGE_FS_TOKEN_SECRET must be a random value of at least 32 characters. Generate one with openssl rand -hex 32 and restart all instances.';
 
 function makeRuntimeConfig(overrides: Record<string, unknown> = {}): ReturnType<typeof useRuntimeConfig> {
     return {
@@ -50,14 +55,53 @@ describe('fs-config', () => {
 
     it('accepts valid absolute root and token secret', () => {
         process.env.OR3_STORAGE_FS_ROOT = '/tmp/or3-storage';
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'x'.repeat(32);
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = TEST_SECRET;
         const diagnostics = validateFsStorageConfig(makeRuntimeConfig());
         expect(diagnostics.isValid).toBe(true);
     });
 
+    it('accepts wizard, managed Cloud, OpenSSL and provider-generated keys', () => {
+        process.env.OR3_STORAGE_FS_ROOT = '/tmp/or3-storage';
+        for (let sample = 0; sample < 32; sample++) {
+            const bytes = randomBytes(32);
+            for (const secret of [
+                randomBytes(36).toString('base64url'),
+                'or3-build-only-storage-token-not-for-runtime',
+                `dev-storage-${randomBytes(24).toString('hex')}`,
+                randomUUID() + randomUUID(),
+                `or3-${bytes.toString('base64url')}`,
+                bytes.toString('hex'), bytes.toString('hex').toUpperCase(),
+                bytes.toString('base64url'), randomBytes(48).toString('base64url'),
+                bytes.toString('base64'), randomUUID(),
+                'ci-only-storage-secret-0123456789abcdef0123456789abcdef',
+            ]) {
+                process.env.OR3_STORAGE_FS_TOKEN_SECRET = secret;
+                expect(validateFsStorageConfig(makeRuntimeConfig()).isValid).toBe(true);
+            }
+        }
+    });
+
+    it.each([
+        ['provider docs', 'replace-with-32+-char-random-secret'],
+        ['environment docs', 'replace-with-a-long-random-secret'],
+        ['provider list', 'replace-with-random-secret'],
+        ['short hex', randomBytes(15).toString('hex')],
+        ['repeated hex', 'ab'.repeat(32)],
+        ['short secret', 'dictionary-word'],
+        ['low-diversity key', Buffer.alloc(32).toString('base64url')],
+    ])('rejects %s during startup diagnostics', (_case, secret) => {
+        process.env.OR3_STORAGE_FS_ROOT = '/tmp/or3-storage';
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = secret;
+
+        const diagnostics = validateFsStorageConfig(makeRuntimeConfig());
+
+        expect(diagnostics.isValid).toBe(false);
+        expect(diagnostics.errors).toContain(INVALID_SECRET_MESSAGE);
+    });
+
     it('marks TTL config invalid during startup diagnostics', () => {
         process.env.OR3_STORAGE_FS_ROOT = '/tmp/or3-storage';
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'x'.repeat(32);
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = TEST_SECRET;
         process.env.OR3_STORAGE_FS_URL_TTL_SECONDS = '-5';
 
         const diagnostics = validateFsStorageConfig(makeRuntimeConfig());
