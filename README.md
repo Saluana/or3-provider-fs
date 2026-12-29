@@ -4,6 +4,10 @@ Filesystem storage provider for [OR3 Chat](https://github.com/or3-chat/or3-chat)
 
 Requires **Node.js 24.22.1 or newer on the 24.x line**, matching OR3 Chat. Development and CI pin **24.22.1** in `.node-version`.
 
+## 0.0.21 release notes
+
+Downloads preserve reserved characters in UTF-8 filenames. Upload requests with an empty MIME type now fail before reserving storage.
+
 ## What It Does
 
 Registers a `StorageGatewayAdapter` (ID: `fs`) that stores uploaded files on the local filesystem. The existing client `FileTransferQueue` works unchanged — presign endpoints return signed internal URLs that the upload/download handlers verify.
