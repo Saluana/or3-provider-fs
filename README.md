@@ -96,6 +96,7 @@ $OR3_STORAGE_FS_ROOT/
 
 - **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes must be canonical `sha256:<hex>` or `md5:<hex>` forms and are normalized to safe file keys.
 - **Short-lived tokens**: presigned URLs expire after `OR3_STORAGE_FS_URL_TTL_SECONDS` (default 15 min, maximum 1 hour).
+- **Upload retries**: one active transfer per reservation (or signed URL without reservations). A concurrent PUT returns 409. Completion, failure and disconnect release the claim. After a worker crash, request a fresh reservation and URL. Interrupted temporary files and claims can remain on disk.
 - **Operation scope**: upload tokens can't be used for download and vice versa.
 - **User scope**: each transfer checks the token subject, active workspace, and current membership before opening the file or reading the upload body.
 - **Committed downloads**: the host endpoint requires live canonical workspace metadata; this adapter additionally requires both the blob and its `.meta.json` commit sidecar. Pending or soft-deleted files return not found.

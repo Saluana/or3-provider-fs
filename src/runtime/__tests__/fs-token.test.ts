@@ -40,7 +40,15 @@ describe('fs-token', () => {
         expect(claims.intent_id).toBe('a50bde90-5ef7-46d9-9bcd-cba3b25b2e57');
         expect(claims.size_bytes).toBe(1024);
         expect(claims.mime_type).toBe('image/png');
+        expect(claims.transfer_nonce).toMatch(/^[0-9a-f-]{36}$/);
         expect(claims.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    });
+
+    it('assigns a distinct transfer nonce to each signed upload capability', () => {
+        const payload = { op: 'upload' as const, workspace_id: 'ws1', user_id: 'user-1', hash: HASH, size_bytes: 1 };
+        const first = verifyFsToken(signFsToken(payload, 300));
+        const second = verifyFsToken(signFsToken(payload, 300));
+        expect(first.transfer_nonce).not.toBe(second.transfer_nonce);
     });
 
     it('signs and verifies a download token', () => {
@@ -127,6 +135,15 @@ describe('fs-token', () => {
             { algorithm: 'HS256', expiresIn: 300 },
         );
         expect(() => verifyFsToken(malformedToken)).toThrow('Missing size_bytes claim');
+    });
+
+    it('rejects upload token payloads missing a transfer nonce', () => {
+        const malformedToken = jwt.sign(
+            { op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH, size_bytes: 1 },
+            TEST_SECRET,
+            { algorithm: 'HS256', expiresIn: 300 },
+        );
+        expect(() => verifyFsToken(malformedToken)).toThrow('Missing transfer_nonce claim');
     });
 
     it('rejects a malformed upload intent claim', () => {

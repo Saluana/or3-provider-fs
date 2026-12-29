@@ -6,6 +6,7 @@
  * and optional size/mime constraints. Verified at endpoint level.
  */
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
 import { parseFsHash } from './fs-hash';
 
 export interface FsStorageTokenPayload {
@@ -13,12 +14,18 @@ export interface FsStorageTokenPayload {
     workspace_id: string;
     user_id: string;
     hash: string;
-    intent_id?: string;
     size_bytes?: number;
     mime_type?: string;
+    intent_id?: string;
+    transfer_nonce?: string;
     disposition?: 'inline' | 'attachment';
     filename?: string;
 }
+
+export type VerifiedFsStorageTokenPayload = FsStorageTokenPayload & { exp: number; iat: number } & (
+    { op: 'upload'; size_bytes: number; transfer_nonce: string } |
+    { op: 'download' }
+);
 
 const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9_-]+$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -31,7 +38,7 @@ function getSecret(): string {
 
 function assertTokenPayload(
     payload: unknown
-): asserts payload is FsStorageTokenPayload & { exp: number; iat: number } {
+): asserts payload is VerifiedFsStorageTokenPayload {
     if (!payload || typeof payload !== 'object') {
         throw new Error('Invalid token payload');
     }
@@ -63,6 +70,15 @@ function assertTokenPayload(
     const sizeBytes = candidate.size_bytes;
     if (candidate.op === 'upload' && sizeBytes === undefined) {
         throw new Error('Missing size_bytes claim');
+    }
+
+    if (candidate.op === 'upload' && candidate.transfer_nonce === undefined) {
+        throw new Error('Missing transfer_nonce claim');
+    }
+
+    if (candidate.transfer_nonce !== undefined &&
+        (typeof candidate.transfer_nonce !== 'string' || !UUID.test(candidate.transfer_nonce))) {
+        throw new Error('Invalid transfer_nonce claim');
     }
 
     if (
@@ -105,14 +121,17 @@ function assertTokenPayload(
  * Sign a short-lived token for an fs storage operation.
  */
 export function signFsToken(payload: FsStorageTokenPayload, ttlSeconds: number): string {
-    return jwt.sign(payload, getSecret(), { algorithm: 'HS256', expiresIn: ttlSeconds });
+    const claims = payload.op === 'upload' && payload.transfer_nonce === undefined
+        ? { ...payload, transfer_nonce: randomUUID() }
+        : payload;
+    return jwt.sign(claims, getSecret(), { algorithm: 'HS256', expiresIn: ttlSeconds });
 }
 
 /**
  * Verify and decode an fs storage token.
  * Throws on expired, tampered, or malformed tokens.
  */
-export function verifyFsToken(token: string): FsStorageTokenPayload & { exp: number; iat: number } {
+export function verifyFsToken(token: string): VerifiedFsStorageTokenPayload {
     const verified = jwt.verify(token, getSecret(), { algorithms: ['HS256'] });
     assertTokenPayload(verified);
     return verified;

@@ -205,9 +205,10 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
                     workspace_id: input.workspaceId,
                     user_id: session.user.id,
                     hash: input.hash,
-                    ...(intentId ? { intent_id: intentId } : {}),
                     mime_type: mimeType,
                     size_bytes: input.sizeBytes,
+                    transfer_nonce: randomUUID(),
+                    ...(intentId ? { intent_id: intentId } : {}),
                 },
                 ttl,
             );
