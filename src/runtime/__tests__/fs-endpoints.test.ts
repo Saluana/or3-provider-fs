@@ -321,7 +321,7 @@ describe('fs upload/download handlers', () => {
     it('consumes a quota reservation before publishing uploaded bytes and preserves commit', async () => {
         const payload = Buffer.from('quota-backed upload');
         const hash = makeSha256Hash(payload);
-        const workspaceId = 'ws-quota-upload';
+        const workspaceId = 'ws1';
         const objectPath = resolveFsObjectPath(storageRoot, workspaceId, hash);
         const reserveUploadIntent = vi.fn().mockResolvedValue(undefined);
         const consumeUploadIntent = vi.fn(async () => {
@@ -355,10 +355,58 @@ describe('fs upload/download handlers', () => {
             .resolves.toMatchObject({ storageId: presigned.storageId });
     });
 
+    it('only removes the expired transfer while another intent commits the same hash', async () => {
+        const payload = Buffer.from('shared original');
+        const hash = makeSha256Hash(payload);
+        const workspaceId = 'ws1';
+        const target = resolveFsObjectPath(storageRoot, workspaceId, hash);
+        const consumeUploadIntent = vi.fn().mockResolvedValue(undefined);
+        getActiveSyncGatewayAdapterMock.mockReturnValue({
+            reserveUploadIntent: vi.fn().mockResolvedValue(undefined), consumeUploadIntent,
+        });
+        const adapter = new FsStorageGatewayAdapter();
+        const reserve = () => adapter.presignUpload({} as H3Event, {
+            workspaceId, hash, sizeBytes: payload.length, mimeType: 'text/plain', workspaceQuotaBytes: 1024,
+        });
+        const upload = (path: string) => uploadHandler(createMockEvent({
+            method: 'PUT', path, headers: { 'content-type': 'text/plain' }, body: payload,
+        }));
+        const live = await reserve();
+        const expired = await reserve();
+        await upload(live.url);
+
+        // Reopen after publication without relying on any in-memory intent state.
+        const reopened = new FsStorageGatewayAdapter();
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        consumeUploadIntent.mockImplementationOnce(() => {
+            entered.resolve();
+            return resume.promise;
+        });
+        const commit = reopened.commit({} as H3Event, {
+            workspace_id: workspaceId, hash, intent_id: live.intentId, storage_id: live.storageId,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        });
+        await entered.promise;
+        try {
+            consumeUploadIntent.mockRejectedValueOnce({ statusCode: 409 });
+            await expect(upload(expired.url)).rejects.toMatchObject({ statusCode: 409 });
+            await expect(readFile(target)).resolves.toEqual(payload);
+        } finally {
+            resume.resolve();
+            await commit;
+        }
+        consumeUploadIntent.mockRejectedValueOnce({ statusCode: 409 });
+        await expect(upload(expired.url)).rejects.toMatchObject({ statusCode: 409 });
+        await expect(readFile(target)).resolves.toEqual(payload);
+        await expect(reopened.presignDownload({} as H3Event, { workspaceId, hash }))
+            .resolves.toMatchObject({ storageId: live.storageId });
+    });
+
     it('removes verified bytes when quota reservation consumption fails', async () => {
         const payload = Buffer.from('expired reservation');
         const hash = makeSha256Hash(payload);
-        const workspaceId = 'ws-expired-intent';
+        const workspaceId = 'ws1';
         const objectPath = resolveFsObjectPath(storageRoot, workspaceId, hash);
         const consumeUploadIntent = vi.fn().mockRejectedValue({
             statusCode: 409, statusMessage: 'Upload intent expired',
@@ -380,13 +428,13 @@ describe('fs upload/download handlers', () => {
     it('rejects an upload token without an intent when the provider supports reservations', async () => {
         const payload = Buffer.from('stale upload token');
         const hash = makeSha256Hash(payload);
-        const objectPath = resolveFsObjectPath(storageRoot, 'ws-stale-token', hash);
+        const objectPath = resolveFsObjectPath(storageRoot, 'ws1', hash);
         const consumeUploadIntent = vi.fn();
         getActiveSyncGatewayAdapterMock.mockReturnValue({
             reserveUploadIntent: vi.fn(), consumeUploadIntent,
         });
         const token = signFsToken({
-            op: 'upload', workspace_id: 'ws-stale-token', user_id: 'user-1',
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1',
             hash, size_bytes: payload.length, mime_type: 'text/plain',
         }, 300);
 
