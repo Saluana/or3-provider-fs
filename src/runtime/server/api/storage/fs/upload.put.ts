@@ -103,9 +103,7 @@ export default eventHandler(async (event) => {
         }
     }
 
-    const transferIdentity = claims.intent_id
-        ? `${claims.intent_id}-${claims.transfer_nonce}`
-        : claims.transfer_nonce;
+    const transferIdentity = claims.intent_id ?? claims.transfer_nonce;
     const claimPath = `${target}.tmp-claim-${transferIdentity}`;
     const temp = `${target}.tmp-upload-${claims.transfer_nonce}`;
 
@@ -130,12 +128,6 @@ export default eventHandler(async (event) => {
         }
         if (claimCreated) await unlink(claimPath).catch(() => undefined);
         throw createError({ statusCode: 500, statusMessage: 'Unable to claim upload transfer' });
-    }
-
-    const bodyStream = getRequestBodyStream(event);
-    if (!bodyStream) {
-        await unlink(claimPath).catch(() => undefined);
-        throw createError({ statusCode: 400, statusMessage: 'Missing upload body' });
     }
 
     const deadlineMs = claims.exp * 1000 - Date.now();
@@ -166,6 +158,8 @@ export default eventHandler(async (event) => {
     });
 
     try {
+        const bodyStream = getRequestBodyStream(event);
+        if (!bodyStream) throw new UploadValidationError(400, 'Missing upload body');
         await pipeline(bodyStream, verifier, createWriteStream(temp, { flags: 'wx', mode: 0o600 }), {
             signal: deadline.signal,
         });
@@ -177,7 +171,6 @@ export default eventHandler(async (event) => {
         await rename(temp, target);
     } catch (err) {
         await unlink(temp).catch(() => {});
-        await unlink(claimPath).catch(() => {});
         if (deadline.signal.aborted) {
             throw createError({ statusCode: 408, statusMessage: 'Upload expired' });
         }
@@ -187,14 +180,8 @@ export default eventHandler(async (event) => {
         throw createError({ statusCode: 500, statusMessage: 'Write failed' });
     } finally {
         clearTimeout(deadlineTimer);
+        await unlink(claimPath).catch(() => undefined);
     }
-
-    // Keep the one-time claim until the signed capability expires. The timer
-    // only reclaims the tiny marker; the JWT deadline remains authoritative.
-    const claimCleanupTimer = setTimeout(() => {
-        void unlink(claimPath).catch(() => undefined);
-    }, Math.max(1, claims.exp * 1000 - Date.now()));
-    claimCleanupTimer.unref();
 
     return { ok: true, storage_id: `${claims.workspace_id}:${claims.hash}` };
 });

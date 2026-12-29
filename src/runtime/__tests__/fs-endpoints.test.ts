@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -250,8 +250,42 @@ describe('fs upload/download handlers', () => {
 
         firstBody.end(payload);
         await expect(firstUpload).resolves.toEqual({ ok: true, storage_id: `ws1:${hash}` });
+        await expect(stat(`${target}.tmp-claim-${nonce}`)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(uploadHandler(createMockEvent({ method: 'PUT', path, headers, body: payload })))
-            .rejects.toMatchObject({ statusCode: 409, statusMessage: 'Upload transfer already claimed' });
+            .resolves.toMatchObject({ ok: true });
+        await expect(readFile(target)).resolves.toEqual(payload);
+    });
+
+    it('releases a reservation on disconnect and allows a fresh reservation after a crash', async () => {
+        const payload = Buffer.from('resumable upload');
+        const hash = makeSha256Hash(payload);
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        const headers = { 'content-type': 'text/plain' };
+        const intent = randomUUID();
+        const sign = (intent_id: string) => signFsToken({
+            op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, intent_id,
+            size_bytes: payload.length, mime_type: 'text/plain',
+        }, 300);
+        const url = (token: string) => '/api/storage/fs/upload?token=' + encodeURIComponent(token);
+        const put = (token: string) => uploadHandler(createMockEvent({
+            method: 'PUT', path: url(token), headers, body: payload,
+        }));
+        const token = sign(intent);
+        const body = new PassThrough();
+        const request = createMockEvent({ method: 'PUT', path: url(token), headers });
+        useNodeBody(request, body, url(token), headers);
+        const interrupted = uploadHandler(request);
+        await once(body, 'resume');
+        await expect(put(sign(intent))).rejects.toMatchObject({ statusCode: 409 });
+        body.destroy(new Error('connection reset'));
+        await expect(interrupted).rejects.toMatchObject({ statusCode: 500 });
+        await expect(put(token)).resolves.toMatchObject({ ok: true });
+
+        // State left on disk by a terminated worker must not be stolen.
+        const abandoned = `${target}.tmp-claim-${intent}`;
+        await writeFile(abandoned, '');
+        await expect(put(token)).rejects.toMatchObject({ statusCode: 409 });
+        await expect(put(sign(randomUUID()))).resolves.toMatchObject({ ok: true });
         await expect(readFile(target)).resolves.toEqual(payload);
     });
 
