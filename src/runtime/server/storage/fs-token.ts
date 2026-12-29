@@ -7,6 +7,7 @@
  */
 import jwt from 'jsonwebtoken';
 import { parseFsHash } from './fs-hash';
+import { parseFsTokenSecret } from './fs-token-secret';
 
 export interface FsStorageTokenPayload {
     op: 'upload' | 'download';
@@ -24,7 +25,7 @@ const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9_-]+$/;
 function getSecret(): string {
     const secret = process.env.OR3_STORAGE_FS_TOKEN_SECRET;
     if (!secret) throw new Error('Missing OR3_STORAGE_FS_TOKEN_SECRET');
-    return secret;
+    return parseFsTokenSecret(secret);
 }
 
 function assertTokenPayload(

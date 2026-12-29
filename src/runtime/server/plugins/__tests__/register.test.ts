@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const registerStorageGatewayAdapterMock = vi.hoisted(() => vi.fn());
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const INVALID_SECRET_MESSAGE =
+    'OR3_STORAGE_FS_TOKEN_SECRET must be a canonical base64url encoding of 32 cryptographically random bytes.';
 
 vi.mock('nitropack/runtime/plugin', () => ({
     defineNitroPlugin: (plugin: () => unknown) => plugin(),
@@ -21,7 +24,7 @@ describe('fs register plugin', () => {
         registerStorageGatewayAdapterMock.mockReset();
 
         process.env.OR3_STORAGE_FS_ROOT = '/tmp/or3-storage';
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'x'.repeat(32);
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = TEST_SECRET;
         delete process.env.OR3_STORAGE_FS_URL_TTL_SECONDS;
 
         (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
@@ -40,6 +43,15 @@ describe('fs register plugin', () => {
     it('fails startup when token secret is missing', async () => {
         delete process.env.OR3_STORAGE_FS_TOKEN_SECRET;
         await expect(import('../register')).rejects.toThrow('Missing OR3_STORAGE_FS_TOKEN_SECRET.');
+        expect(registerStorageGatewayAdapterMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['short secret', 'dictionary-word'],
+        ['low-diversity key', Buffer.alloc(32).toString('base64url')],
+    ])('fails startup when token secret is a %s', async (_case, secret) => {
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = secret;
+        await expect(import('../register')).rejects.toThrow(INVALID_SECRET_MESSAGE);
         expect(registerStorageGatewayAdapterMock).not.toHaveBeenCalled();
     });
 

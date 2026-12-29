@@ -13,7 +13,8 @@ import { getFsObjectMetadataPath, resolveFsObjectPath } from '../server/storage/
 
 import { observeFsStorageUsage } from '../server/storage/fs-usage';
 
-const TEST_SECRET = 'integration-test-secret';
+const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const WRONG_SECRET = 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8';
 const HASH_A = `sha256:${'a'.repeat(64)}`;
 const HASH_B = `sha256:${'b'.repeat(64)}`;
 
@@ -515,7 +516,7 @@ describe('Upload / Download flow', () => {
             { op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash: HASH_A, size_bytes: 1 },
             300,
         );
-        process.env.OR3_STORAGE_FS_TOKEN_SECRET = 'wrong-secret';
+        process.env.OR3_STORAGE_FS_TOKEN_SECRET = WRONG_SECRET;
         expect(() => verifyFsToken(token)).toThrow();
     });
 });

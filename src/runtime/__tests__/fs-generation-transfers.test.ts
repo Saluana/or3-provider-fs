@@ -13,7 +13,7 @@ import { createFsGenerationGateway } from '../server/storage/fs-generation-gatew
 // No authentication backend is contacted by the dormant/token suite.
 vi.mock('~~/server/auth/session', () => ({ resolveSessionContext: vi.fn() }));
 
-const secret = 'generation-transfer-test-secret-with-sufficient-length';
+const secret = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const namespaceId = randomUUID();
 const identity = {
     workspaceId: 'workspace', userId: 'internal-user', generationId: randomUUID(),
