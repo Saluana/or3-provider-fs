@@ -212,6 +212,29 @@ describe('FsStorageGatewayAdapter', () => {
     });
 
     describe('presignDownload', () => {
+        it('preserves canonical and bare MD5 identities for legacy reads', async () => {
+            const workspaceId = 'ws-legacy-md5';
+            const digest = '900150983cd24fb0d6963f7d28e17f72';
+            const canonicalHash = `md5:${digest}`;
+            const objectPath = resolveFsObjectPath(storageRoot, workspaceId, canonicalHash);
+            await mkdir(dirname(objectPath), { recursive: true });
+            await writeFile(objectPath, 'abc');
+            await writeFile(getFsObjectMetadataPath(objectPath), '{}');
+
+            for (const hash of [canonicalHash, digest]) {
+                await expect(adapter.presignDownload(mockEvent, {
+                    workspaceId,
+                    hash,
+                    storageId: `${workspaceId}:${hash}`,
+                    verifyContent: true,
+                })).resolves.toMatchObject({
+                    method: 'GET',
+                    storageId: `${workspaceId}:${hash}`,
+                    verifiedContent: { hash: canonicalHash, sizeBytes: 3 },
+                });
+            }
+        });
+
         // Proofs must hash the actual committed file, not echo the sidecar/key.
         it('attests the current original and refuses a corrupted committed file', async () => {
             const hash = 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';

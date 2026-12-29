@@ -214,6 +214,52 @@ describe('fs upload/download handlers', () => {
         });
     });
 
+    // Failure: MD5 collides, so a second or replayed token could swap the bytes
+    // of a committed file. The pair is the published Wang et al. collision.
+    it('never replaces a committed MD5 file with a colliding one', async () => {
+        const original = Buffer.from('d131dd02c5e6eec4693d9a0698aff95c2fcab58712467eab4004583eb8fb7f89'
+            + '55ad340609f4b30283e488832571415a085125e8f7cdc99fd91dbdf280373c5b'
+            + 'd8823e3156348f5bae6dacd436c919c6dd53e2b487da03fd02396306d248cda0'
+            + 'e99f33420f577ee8ce54b67080a80d1ec69821bcb6a8839396f9652b6ff72a70', 'hex');
+        const collision = Buffer.from(original);
+        for (const index of [19, 45, 59, 83, 109, 123]) collision[index]! ^= 0x80;
+        const md5 = (bytes: Buffer) => createHash('md5').update(bytes).digest('hex');
+        expect(md5(collision)).toBe(md5(original));
+        expect(collision.equals(original)).toBe(false);
+
+        const hash = `md5:${md5(original)}`;
+        const adapter = new FsStorageGatewayAdapter();
+        const { url } = await adapter.presignUpload({} as H3Event, {
+            workspaceId: 'ws1', hash, mimeType: 'text/plain', sizeBytes: original.length,
+        });
+        const upload = (body: Buffer) => uploadHandler(createMockEvent({
+            method: 'PUT', path: url, headers: { 'content-type': 'text/plain' }, body,
+        }));
+
+        // Restoring a legacy file into a new workspace still works, and so does a retry.
+        await expect(upload(original)).resolves.toMatchObject({ ok: true });
+        await adapter.commit({} as H3Event, { workspace_id: 'ws1', hash });
+        await expect(upload(original)).resolves.toMatchObject({ ok: true });
+        await expect(upload(collision)).rejects.toMatchObject({ statusCode: 409 });
+
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await expect(readFile(target)).resolves.toEqual(original);
+        expect((await readdir(dirname(target))).filter(name => name.includes('.tmp-'))).toEqual([]);
+    });
+
+    it('repairs a damaged SHA-256 file from verified bytes', async () => {
+        const payload = Buffer.from('expected upload');
+        const hash = makeSha256Hash(payload);
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, 'damaged content');
+        const token = signFsToken({ op: 'upload', workspace_id: 'ws1', user_id: 'user-1', hash, size_bytes: payload.length }, 300);
+        await expect(uploadHandler(createMockEvent({
+            method: 'PUT', path: `/api/storage/fs/upload?token=${encodeURIComponent(token)}`, body: payload,
+        }))).resolves.toMatchObject({ ok: true });
+        await expect(readFile(target)).resolves.toEqual(payload);
+    });
+
     it('allows only one in-flight allocation for a signed upload capability', async () => {
         const payload = Buffer.from('single claimed transfer');
         const hash = makeSha256Hash(payload);

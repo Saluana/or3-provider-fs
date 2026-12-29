@@ -101,6 +101,7 @@ $OR3_STORAGE_FS_ROOT/
 - **User scope**: each transfer checks the token subject, active workspace, and current membership before opening the file or reading the upload body.
 - **Committed downloads**: the host endpoint requires live canonical workspace metadata; this adapter additionally requires both the blob and its `.meta.json` commit sidecar. Pending or soft-deleted files return not found.
 - **Atomic writes**: files are written to a temp path first, then renamed to prevent partial-upload corruption.
+- **Legacy MD5 uploads create only**: restoring an older backup can still upload MD5-named files, but an existing one is never replaced. MD5 is not collision resistant, so a retry succeeds only when the stored bytes match by SHA-256; otherwise it returns 409. This step needs a filesystem with hard links.
 - **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed hash before rename (400 `Hash mismatch`).
 - **Empty files**: a zero-byte upload is valid when its token claims size `0` and the empty-body hash.
 - **MIME enforcement**: when the token carries a `mime_type` claim, the upload `Content-Type` must match it (415).

@@ -7,8 +7,9 @@
  */
 import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
+import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { link, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -18,9 +19,9 @@ import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { getActiveSyncGatewayAdapter } from '~~/server/sync/gateway/registry';
-import { createFsHashDigestVerifier } from '../../../storage/fs-hash';
+import { createFsHashDigestVerifier, requireFsHash } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { resolveFsObjectPath } from '../../../storage/fs-paths';
+import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 
 class UploadValidationError extends Error {
     statusCode: number;
@@ -54,6 +55,29 @@ function getRequestBodyStream(event: H3Event): Readable | null {
     }
 
     return null;
+}
+
+/** MD5 does not bind the bytes: a replayed or second token could swap a
+ * same-length collision under a committed file. Backup restores still need
+ * these identities, so an MD5 upload may create the object but never replace
+ * it. A retry succeeds only when the stored bytes match by SHA-256. */
+async function publishLegacyObject(root: string, temp: string, target: string, sha256: string): Promise<void> {
+    try {
+        await link(temp, target);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const file = await openFsObjectForDownload(root, target);
+        const existing = createHash('sha256');
+        try {
+            for await (const chunk of file.createReadStream({ autoClose: false })) existing.update(chunk);
+        } finally {
+            await file.close();
+        }
+        if (existing.digest('hex') !== sha256) {
+            throw new UploadValidationError(409, 'Object already exists with different content');
+        }
+    }
+    await unlink(temp);
 }
 
 export default eventHandler(async (event) => {
@@ -150,6 +174,7 @@ export default eventHandler(async (event) => {
     deadlineTimer.unref();
 
     const digest = createFsHashDigestVerifier(claims.hash);
+    const legacyDigest = requireFsHash(claims.hash).algorithm === 'md5' ? createHash('sha256') : undefined;
     const maxBytes = claims.size_bytes;
     const storageId = `${claims.workspace_id}:${claims.hash}`;
     let writtenBytes = 0;
@@ -164,6 +189,7 @@ export default eventHandler(async (event) => {
             }
 
             digest.update(data);
+            legacyDigest?.update(data);
             callback(null, data);
         },
     });
@@ -197,7 +223,8 @@ export default eventHandler(async (event) => {
             });
         }
 
-        await rename(temp, target);
+        if (legacyDigest) await publishLegacyObject(root, temp, target, legacyDigest.digest('hex'));
+        else await rename(temp, target);
     } catch (err) {
         await unlink(temp).catch(() => {});
         if (deadline.signal.aborted) {
