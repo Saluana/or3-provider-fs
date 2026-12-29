@@ -8,7 +8,7 @@ import { signFsToken, verifyFsToken } from '../server/storage/fs-token';
 const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const ROTATED_SECRET = 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8';
 const INVALID_SECRET_MESSAGE =
-    'OR3_STORAGE_FS_TOKEN_SECRET must encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
+    'OR3_STORAGE_FS_TOKEN_SECRET must be a random value of at least 32 characters. Generate one with openssl rand -hex 32 and restart all instances.';
 const HASH = `sha256:${'a'.repeat(64)}`;
 
 describe('fs-token', () => {
@@ -96,7 +96,6 @@ describe('fs-token', () => {
     it.each([
         ['short secret', 'dictionary-word'],
         ['low-diversity key', Buffer.alloc(32).toString('base64url')],
-        ['non-canonical encoding', `${TEST_SECRET}=`],
     ])('refuses to sign with a %s', (_case, secret) => {
         process.env.OR3_STORAGE_FS_TOKEN_SECRET = secret;
         expect(() =>

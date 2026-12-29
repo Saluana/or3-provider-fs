@@ -57,17 +57,17 @@ export default defineNuxtConfig({
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `OR3_STORAGE_FS_ROOT` | **Yes** | — | Absolute path to the storage root directory |
-| `OR3_STORAGE_FS_TOKEN_SECRET` | **Yes** | — | At least 32 random bytes encoded as hex or unpadded base64url, including managed Cloud keys |
+| `OR3_STORAGE_FS_TOKEN_SECRET` | **Yes** | — | HMAC secret for signing transfer URLs. A random value of at least 32 characters |
 | `OR3_STORAGE_FS_URL_TTL_SECONDS` | No | `900` | Token / presigned URL lifetime in seconds (maximum 3600) |
 | `OR3_STRICT_CONFIG` | No | — | Accepted for compatibility with host config. Fs config validation is fail-fast whenever the fs provider is active — missing or invalid required values abort startup in any mode |
 
 Generate the token secret once with a cryptographically secure random source and store it in your secret manager:
 
 ```bash
-node --input-type=module -e "import { randomBytes } from 'node:crypto'; process.stdout.write(randomBytes(32).toString('base64url'))"
+openssl rand -hex 32
 ```
 
-Before upgrading, check existing keys. Invalid keys stop startup when authenticated FS storage is active. Wizard keys, managed Cloud keys and `openssl rand -hex 32` work unchanged.
+**Check your key before upgrading.** Earlier versions only warned about a short key. Startup now stops if the key has fewer than 32 characters, repeats a few characters, or is a `replace-with-...` placeholder. Keys from the wizard, managed Cloud or `openssl rand` work unchanged.
 
 Use the same value on every provider instance that must accept the same presigned URLs. To rotate the key, deploy a newly generated value to all instances and restart them together. Rotation invalidates every outstanding presigned URL, so clients must request new URLs afterward.
 
@@ -231,8 +231,8 @@ generator from its pinned host revision before qualification and publication.
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `Missing OR3_STORAGE_FS_TOKEN_SECRET` | Env var not set | Generate and configure the 32-byte base64url token secret above |
-| `OR3_STORAGE_FS_TOKEN_SECRET must encode...` | Secret is weak or malformed | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
+| `Missing OR3_STORAGE_FS_TOKEN_SECRET` | Env var not set | Generate and set the token secret above |
+| `OR3_STORAGE_FS_TOKEN_SECRET must be a random value...` | Secret is too short, repetitive or a placeholder | Generate a new secret with the command above, rotate all instances, and re-presign outstanding transfers |
 | `Storage root not configured` | `OR3_STORAGE_FS_ROOT` missing | Set to an absolute path |
 | `EACCES` / permission denied | Process can't write to root | `chmod`/`chown` the storage directory |
 | `Invalid or expired token` | Token expired or tampered | Client should re-presign; check clocks |

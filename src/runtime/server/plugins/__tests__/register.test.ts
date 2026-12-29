@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const registerStorageGatewayAdapterMock = vi.hoisted(() => vi.fn());
 const TEST_SECRET = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const INVALID_SECRET_MESSAGE =
-    'OR3_STORAGE_FS_TOKEN_SECRET must encode at least 32 random bytes in hex or unpadded base64url. Generate a new value with openssl rand -hex 32 and restart all instances.';
+    'OR3_STORAGE_FS_TOKEN_SECRET must be a random value of at least 32 characters. Generate one with openssl rand -hex 32 and restart all instances.';
 
 vi.mock('nitropack/runtime/plugin', () => ({
     defineNitroPlugin: (plugin: () => unknown) => plugin(),
