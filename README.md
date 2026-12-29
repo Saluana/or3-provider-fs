@@ -187,12 +187,15 @@ and other workspaces are outside the file totals.
 
 When the sync provider supports both `reserveUploadIntent` and
 `consumeUploadIntent`, presigning reserves bytes atomically and returns an
-`intentId`; pass it back to the host commit endpoint as `intent_id`. Commit checks
-the object size and scoped storage ID, consumes the matching intent, then writes
-the sidecar. Exact intent consumption can be retried after a failed sidecar write
-within the original authorization lifetime with the matching current sync
-provider. After expiry, re-presign and upload with a fresh reservation. Signing failures release reservations
-when cancellation is supported; abandoned uploads expire.
+`intentId`; pass it back to the host commit endpoint as `intent_id`. The signed
+upload binds that intent to the workspace, hash, MIME type, and exact size. After
+verifying the body, upload consumes the reservation before publishing the final
+object path, so completed bytes remain charged even when commit is omitted.
+Commit idempotently consumes the same tuple before writing the sidecar. Exact
+intent consumption can be retried after publication or a failed sidecar write
+with the matching current sync provider. Reservations abandoned before a verified
+upload expire; after expiry, re-presign and upload with a fresh reservation.
+Signing failures release reservations when cancellation is supported.
 
 A configured hard workspace quota fails with HTTP 503 if the sync provider lacks
 the complete reservation/consumption pair. Without a quota, older sync providers
@@ -201,8 +204,10 @@ can still use the original upload/commit flow. With an updated SQLite or Convex 
 logical deletion and intent expiry. Same-hash restores do not double-charge.
 The host can skip its catalog preflight only with that capability. Configure
 `OR3_STORAGE_WORKSPACE_QUOTA_BYTES` explicitly; the existing default is unlimited.
-Legacy-file cleanup remains disabled, and incomplete/unclassified bytes can
-exist outside admission accounting.
+Legacy-file cleanup remains disabled. Interrupted temporary writes and legacy
+unclassified files can exist outside admission accounting; successfully verified
+quota-backed uploads cannot enter the final object namespace without a retained
+charge.
 
 ## Development
 

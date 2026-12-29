@@ -60,6 +60,13 @@ function assertTokenPayload(
         throw new Error('Invalid hash');
     }
 
+    if (
+        candidate.intent_id !== undefined &&
+        (candidate.op !== 'upload' || typeof candidate.intent_id !== 'string' || !UUID.test(candidate.intent_id))
+    ) {
+        throw new Error('Invalid intent_id claim');
+    }
+
     const sizeBytes = candidate.size_bytes;
     if (candidate.op === 'upload' && sizeBytes === undefined) {
         throw new Error('Missing size_bytes claim');
@@ -74,11 +81,6 @@ function assertTokenPayload(
         throw new Error('Invalid transfer_nonce claim');
     }
 
-    if (candidate.intent_id !== undefined &&
-        (typeof candidate.intent_id !== 'string' || !UUID.test(candidate.intent_id))) {
-        throw new Error('Invalid intent_id claim');
-    }
-
     if (
         sizeBytes !== undefined &&
         (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0 || !Number.isInteger(sizeBytes))
@@ -91,6 +93,9 @@ function assertTokenPayload(
         (typeof candidate.mime_type !== 'string' || candidate.mime_type.trim().length === 0)
     ) {
         throw new Error('Invalid mime_type claim');
+    }
+    if (candidate.intent_id !== undefined && candidate.mime_type === undefined) {
+        throw new Error('Missing mime_type claim');
     }
 
     if (
