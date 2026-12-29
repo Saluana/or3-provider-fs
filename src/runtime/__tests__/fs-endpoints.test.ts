@@ -210,6 +210,33 @@ describe('fs upload/download handlers', () => {
         await expect(readFile(resolveFsObjectPath(storageRoot, 'ws1', hash))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it.each(['canonical', 'bare'])('downloads and confirms identical committed %s MD5 bytes', async format => {
+        const payload = Buffer.from('legacy original');
+        const digest = createHash('md5').update(payload).digest('hex');
+        const hash = format === 'bare' ? digest : `md5:${digest}`;
+        const target = resolveFsObjectPath(storageRoot, 'ws1', hash);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, payload);
+        await writeFile(getFsObjectMetadataPath(target), '{}');
+        const before = await stat(target);
+        const adapter = new FsStorageGatewayAdapter();
+        const event = {} as H3Event;
+        const input = { workspaceId: 'ws1', hash, mimeType: 'text/plain', sizeBytes: payload.length };
+        const download = await adapter.presignDownload(event, input);
+        const request = createMockEvent({ method: 'GET', path: download.url });
+        await downloadHandler(request);
+        await expect(readNodeStream((request.node.res as unknown as { _data: Readable })._data)).resolves.toEqual(payload);
+        const { url } = await adapter.presignUpload(event, input);
+        const retry = () => uploadHandler(createMockEvent({
+            method: 'PUT', path: url, headers: { 'content-type': 'text/plain' }, body: payload,
+        }));
+        await expect(retry()).resolves.toMatchObject({ ok: true });
+        expect((await stat(target)).ino).toBe(before.ino);
+        await writeFile(target, Buffer.alloc(payload.length));
+        await expect(retry()).rejects.toMatchObject({ statusCode: 409 });
+        await expect(readFile(target)).resolves.toEqual(Buffer.alloc(payload.length));
+    });
+
     it('accepts bare sha256 hash tokens and resolves object path safely', async () => {
         const payload = Buffer.from('hello bare hash');
         const bareHash = createHash('sha256').update(payload).digest('hex');

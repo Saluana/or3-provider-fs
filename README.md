@@ -94,13 +94,13 @@ $OR3_STORAGE_FS_ROOT/
 
 ### Security
 
-- **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes are normalized to safe file keys. New uploads require SHA-256 identities, while existing MD5 objects remain available through legacy read paths.
+- **Path traversal prevention**: workspace IDs are validated against `[a-zA-Z0-9_-]+`; hashes are normalized to safe file keys. New uploads require SHA-256 identities, while committed MD5 originals allow downloads and identical retries. A legacy retry compares SHA-256 digests and never publishes or replaces bytes.
 - **Short-lived tokens**: presigned URLs expire after `OR3_STORAGE_FS_URL_TTL_SECONDS` (default 15 min, maximum 1 hour).
 - **Operation scope**: upload tokens can't be used for download and vice versa.
 - **User scope**: each transfer checks the token subject, active workspace, and current membership before opening the file or reading the upload body.
 - **Committed downloads**: the host endpoint requires live canonical workspace metadata; this adapter additionally requires both the blob and its `.meta.json` commit sidecar. Pending or soft-deleted files return not found.
 - **Immutable publication**: files are written to a temp path and exclusively linked into place. Existing objects are never replaced; exact SHA-256 retries succeed only after the stored bytes are reverified.
-- **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed SHA-256 hash before publication (400 `Hash mismatch`).
+- **Integrity checks**: uploads are size-capped by the token's `size_bytes` claim (413) and the stream is verified against the claimed hash before publication (400 `Hash mismatch`).
 - **Empty files**: a zero-byte upload is valid when its token claims size `0` and the empty-body hash.
 - **MIME enforcement**: when the token carries a `mime_type` claim, the upload `Content-Type` must match it (415).
 - **Safe downloads**: generic or active content is returned as an `application/octet-stream` attachment with `X-Content-Type-Options: nosniff`; only supported raster images and PDFs may remain inline.

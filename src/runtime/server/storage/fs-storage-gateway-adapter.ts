@@ -31,7 +31,7 @@ import {
     openFsObjectForDownload,
     resolveFsObjectPath,
 } from './fs-paths';
-import { createFsHashDigestVerifier, parseFsHash, requireFsHash, requireFsUploadHash } from './fs-hash';
+import { createFsHashDigestVerifier, parseFsHash, requireFsHash } from './fs-hash';
 import { signFsToken } from './fs-token';
 
 const SAFE_INLINE_MIME_TYPES = new Set([
@@ -166,10 +166,11 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         event: H3Event,
         input: PresignUploadRequest,
     ): Promise<PresignUploadResponse> {
+        let parsed;
         try {
-            requireFsUploadHash(input.hash);
+            parsed = requireFsHash(input.hash);
         } catch {
-            throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
+            throw createError({ statusCode: 400, statusMessage: 'Invalid hash' });
         }
         assertValidWorkspaceId(input.workspaceId);
         if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0) {
@@ -184,6 +185,15 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
             kind: 'workspace',
             id: input.workspaceId,
         });
+
+        if (parsed.algorithm === 'md5') {
+            const target = resolveFsObjectPath(getStorageRootOrThrow(), input.workspaceId, parsed.canonical);
+            try {
+                await requireCommitMarker(target);
+            } catch {
+                throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
+            }
+        }
 
         const ttl = resolveFsUrlTtlSeconds();
         const expiresAt = Date.now() + ttl * 1000;

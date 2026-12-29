@@ -7,8 +7,9 @@
  */
 import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
+import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { link, mkdir, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -17,9 +18,9 @@ import { pipeline } from 'node:stream/promises';
 import { requireStorageWorkspaceAccess } from '~~/server/utils/storage/workspace-access';
 import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
-import { createFsHashDigestVerifier, requireFsUploadHash } from '../../../storage/fs-hash';
+import { createFsHashDigestVerifier, requireFsHash } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
+import { getFsObjectMetadataPath, openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 
 class UploadValidationError extends Error {
     statusCode: number;
@@ -110,7 +111,7 @@ export default eventHandler(async (event) => {
 
     let uploadHash: string;
     try {
-        uploadHash = requireFsUploadHash(claims.hash).canonical;
+        uploadHash = requireFsHash(claims.hash).canonical;
     } catch {
         throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
     }
@@ -120,6 +121,15 @@ export default eventHandler(async (event) => {
         target = resolveFsObjectPath(root, claims.workspace_id, uploadHash);
     } catch {
         throw createError({ statusCode: 400, statusMessage: 'Invalid path parameters' });
+    }
+
+    // Legacy retries can confirm existing committed bytes, never create a target.
+    const legacyDigest = uploadHash.startsWith('md5:') ? createHash('sha256') : undefined;
+    if (legacyDigest) {
+        const marker = await lstat(getFsObjectMetadataPath(target)).catch(() => undefined);
+        if (!marker?.isFile()) {
+            throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
+        }
     }
 
     const expectedMime = normalizeMime(claims.mime_type);
@@ -149,6 +159,7 @@ export default eventHandler(async (event) => {
             }
 
             digest.update(data);
+            legacyDigest?.update(data);
             callback(null, data);
         },
     });
@@ -161,12 +172,19 @@ export default eventHandler(async (event) => {
             throw new UploadValidationError(400, 'Hash mismatch');
         }
 
-        try {
-            await link(temp, target);
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-            if (!(await existingObjectMatches(root, target, uploadHash, writtenBytes))) {
+        if (legacyDigest) {
+            const strongHash = 'sha256:' + legacyDigest.digest('hex');
+            if (!(await existingObjectMatches(root, target, strongHash, writtenBytes))) {
                 throw new UploadValidationError(409, 'Object already exists with different content');
+            }
+        } else {
+            try {
+                await link(temp, target);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                if (!(await existingObjectMatches(root, target, uploadHash, writtenBytes))) {
+                    throw new UploadValidationError(409, 'Object already exists with different content');
+                }
             }
         }
         await unlink(temp);
