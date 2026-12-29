@@ -1,15 +1,15 @@
 /**
  * PUT /api/storage/fs/upload?token=...
  *
- * Receives a binary body and publishes it immutably to the filesystem
- * using a temp file and exclusive link. Token is verified for operation scope,
+ * Receives a binary body and writes it atomically to the filesystem
+ * using temp-file + rename. Token is verified for operation scope,
  * workspace, hash, and optional size constraint.
  */
 import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { link, lstat, mkdir, unlink } from 'node:fs/promises';
+import { link, mkdir, rename, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -20,7 +20,7 @@ import { requireCan } from '~~/server/auth/can';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { createFsHashDigestVerifier, requireFsHash } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { getFsObjectMetadataPath, openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
+import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
 
 class UploadValidationError extends Error {
     statusCode: number;
@@ -56,24 +56,27 @@ function getRequestBodyStream(event: H3Event): Readable | null {
     return null;
 }
 
-async function existingObjectMatches(root: string, target: string, hash: string, expectedSize: number): Promise<boolean> {
-    let file;
+/** MD5 does not bind the bytes: a replayed or second token could swap a
+ * same-length collision under a committed file. Backup restores still need
+ * these identities, so an MD5 upload may create the object but never replace
+ * it. A retry succeeds only when the stored bytes match by SHA-256. */
+async function publishLegacyObject(root: string, temp: string, target: string, sha256: string): Promise<void> {
     try {
-        file = await openFsObjectForDownload(root, target);
-    } catch {
-        return false;
-    }
-
-    try {
-        if ((await file.stat()).size !== expectedSize) return false;
-        const digest = createFsHashDigestVerifier(hash);
-        for await (const chunk of file.createReadStream({ autoClose: false })) {
-            digest.update(chunk);
+        await link(temp, target);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const file = await openFsObjectForDownload(root, target);
+        const existing = createHash('sha256');
+        try {
+            for await (const chunk of file.createReadStream({ autoClose: false })) existing.update(chunk);
+        } finally {
+            await file.close();
         }
-        return digest.finalize();
-    } finally {
-        await file.close();
+        if (existing.digest('hex') !== sha256) {
+            throw new UploadValidationError(409, 'Object already exists with different content');
+        }
     }
+    await unlink(temp);
 }
 
 export default eventHandler(async (event) => {
@@ -109,27 +112,11 @@ export default eventHandler(async (event) => {
     if (!root) throw createError({ statusCode: 500, statusMessage: 'Storage root not configured' });
     if (!isAbsolute(root)) throw createError({ statusCode: 500, statusMessage: 'Storage root must be absolute' });
 
-    let uploadHash: string;
-    try {
-        uploadHash = requireFsHash(claims.hash).canonical;
-    } catch {
-        throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
-    }
-
     let target: string;
     try {
-        target = resolveFsObjectPath(root, claims.workspace_id, uploadHash);
+        target = resolveFsObjectPath(root, claims.workspace_id, claims.hash);
     } catch {
         throw createError({ statusCode: 400, statusMessage: 'Invalid path parameters' });
-    }
-
-    // Legacy retries can confirm existing committed bytes, never create a target.
-    const legacyDigest = uploadHash.startsWith('md5:') ? createHash('sha256') : undefined;
-    if (legacyDigest) {
-        const marker = await lstat(getFsObjectMetadataPath(target)).catch(() => undefined);
-        if (!marker?.isFile()) {
-            throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
-        }
     }
 
     const expectedMime = normalizeMime(claims.mime_type);
@@ -140,12 +127,13 @@ export default eventHandler(async (event) => {
         }
     }
 
-    // Immutable publication: verified temp → exclusive target link
+    // Atomic write: temp → rename (or an exclusive link for legacy MD5)
     const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const bodyStream = getRequestBodyStream(event);
     if (!bodyStream) throw createError({ statusCode: 400, statusMessage: 'Missing upload body' });
 
-    const digest = createFsHashDigestVerifier(uploadHash);
+    const digest = createFsHashDigestVerifier(claims.hash);
+    const legacyDigest = requireFsHash(claims.hash).algorithm === 'md5' ? createHash('sha256') : undefined;
     const maxBytes = claims.size_bytes;
     let writtenBytes = 0;
     const verifier = new Transform({
@@ -172,22 +160,8 @@ export default eventHandler(async (event) => {
             throw new UploadValidationError(400, 'Hash mismatch');
         }
 
-        if (legacyDigest) {
-            const strongHash = 'sha256:' + legacyDigest.digest('hex');
-            if (!(await existingObjectMatches(root, target, strongHash, writtenBytes))) {
-                throw new UploadValidationError(409, 'Object already exists with different content');
-            }
-        } else {
-            try {
-                await link(temp, target);
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                if (!(await existingObjectMatches(root, target, uploadHash, writtenBytes))) {
-                    throw new UploadValidationError(409, 'Object already exists with different content');
-                }
-            }
-        }
-        await unlink(temp);
+        if (legacyDigest) await publishLegacyObject(root, temp, target, legacyDigest.digest('hex'));
+        else await rename(temp, target);
     } catch (err) {
         // Clean up temp on failure
         await unlink(temp).catch(() => {});

@@ -100,15 +100,6 @@ describe('FsStorageGatewayAdapter', () => {
                 }),
             ).rejects.toMatchObject({ statusCode: 401 });
         });
-
-        it.each([`md5:${'a'.repeat(32)}`, 'a'.repeat(32)])('rejects MD5 upload identity %s', async hash => {
-            await expect(adapter.presignUpload(mockEvent, {
-                workspaceId: 'ws1',
-                hash,
-                mimeType: 'text/plain',
-                sizeBytes: 10,
-            })).rejects.toMatchObject({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
-        });
     });
 
     describe('upload intent quota lifecycle', () => {

@@ -166,12 +166,7 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         event: H3Event,
         input: PresignUploadRequest,
     ): Promise<PresignUploadResponse> {
-        let parsed;
-        try {
-            parsed = requireFsHash(input.hash);
-        } catch {
-            throw createError({ statusCode: 400, statusMessage: 'Invalid hash' });
-        }
+        requireFsHash(input.hash);
         assertValidWorkspaceId(input.workspaceId);
         if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0) {
             throw createError({ statusCode: 400, statusMessage: 'Upload size must be a nonnegative safe integer' });
@@ -185,15 +180,6 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
             kind: 'workspace',
             id: input.workspaceId,
         });
-
-        if (parsed.algorithm === 'md5') {
-            const target = resolveFsObjectPath(getStorageRootOrThrow(), input.workspaceId, parsed.canonical);
-            try {
-                await requireCommitMarker(target);
-            } catch {
-                throw createError({ statusCode: 400, statusMessage: 'Upload hash must use SHA-256' });
-            }
-        }
 
         const ttl = resolveFsUrlTtlSeconds();
         const expiresAt = Date.now() + ttl * 1000;
