@@ -204,6 +204,12 @@ When the sync provider supports both `reserveUploadIntent` and
 upload binds that intent to the workspace, hash, MIME type, and exact size. After
 verifying the body, upload consumes the reservation before publishing the final
 object path, so completed bytes remain charged even when commit is omitted.
+A verified upload is staged in one private `<hash>.tmp-publication` directory per
+object before consumption. If the final rename or link fails, the retained
+bytes stay there, inaccessible to downloads. Retry PUT or commit after fixing
+the filesystem problem. After token expiry, presign again and upload the same
+bytes. A fresh PUT verifies the staged content before reusing it, even when a
+crash left an expired transfer claim. Do not delete these staging directories.
 Commit idempotently consumes the same tuple before writing the sidecar. Exact
 intent consumption can be retried after publication or a failed sidecar write
 with the matching current sync provider. Reservations abandoned before a verified
