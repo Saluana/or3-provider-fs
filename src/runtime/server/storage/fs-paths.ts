@@ -5,13 +5,31 @@
  * All paths are validated to stay under the configured storage root
  * to prevent directory traversal attacks.
  */
-import { constants as fsConstants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { constants as fsConstants, type BigIntStats } from 'node:fs';
+import { open, realpath, stat } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { resolve, join, normalize, sep } from 'node:path';
 import { requireFsHash } from './fs-hash';
 
 const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9_-]+$/;
+
+/** Keep the directory open while using the returned view. Darwin's /dev/fd
+ * entries are synthetic. Its volume lookup addresses the held inode directly,
+ * even if the original directory name has since been replaced. */
+export async function pinnedDirectoryView(handle: FileHandle, expected: BigIntStats): Promise<string | undefined> {
+    if (!expected.isDirectory()) return;
+    const views = process.platform === 'darwin'
+        ? [`/.vol/${expected.dev}/${expected.ino}`]
+        : [`/proc/self/fd/${handle.fd}`, `/dev/fd/${handle.fd}`];
+    for (const path of views) {
+        try {
+            const actual = await stat(path, { bigint: true });
+            if (actual.isDirectory() && actual.dev === expected.dev && actual.ino === expected.ino) return path;
+        } catch {
+            // Fail closed if no descriptor view identifies this directory.
+        }
+    }
+}
 
 function assertWithinRoot(root: string, path: string): void {
     const resolvedRoot = resolve(root);
