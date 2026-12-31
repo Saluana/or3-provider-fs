@@ -14,6 +14,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { ExternalStorageGenerationCoordinatorV1, ExternalStorageGenerationKey } from '~~/server/storage/gateway/generation-lifecycle';
 import type { ExternalStorageGenerationUploadCoordinatorV1 } from '~~/server/storage/gateway/generation-upload';
+import { pinnedDirectoryView } from './fs-paths';
 import { parseFsHash } from './fs-hash';
 
 export interface FsGenerationSpec extends ExternalStorageGenerationKey {
@@ -64,13 +65,23 @@ async function directory(path: string, handles: FileHandle[]): Promise<Directory
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
     handles.push(handle);
     const identity = await handle.stat({ bigint: true });
-    for (const candidate of ['/proc/self/fd/' + handle.fd, '/dev/fd/' + handle.fd]) {
-        try {
-            const target = await stat(candidate, { bigint: true });
-            if (target.isDirectory() && sameInode(identity, target)) return { handle, path: candidate, identity };
-        } catch { /* Unsupported descriptor views never fall back to mutable paths. */ }
-    }
+    const view = await pinnedDirectoryView(handle, identity);
+    if (view) return { handle, path: view, identity };
     return invalid('pinned directory view unavailable');
+}
+
+// APFS retains a nonzero link count on an open, removed directory.
+// Only absence of its pinned volume/inode view proves removal. A rename
+// preserves that view and must not be acknowledged as deletion.
+async function removed(directory: Directory): Promise<boolean> {
+    if (process.platform !== 'darwin') return (await directory.handle.stat({ bigint: true })).nlink === 0n;
+    try {
+        await stat(directory.path, { bigint: true });
+        return false;
+    } catch (error) {
+        if (isMissing(error)) return true;
+        throw error;
+    }
 }
 
 async function readManifest(parent: Directory, name: string): Promise<Record<string, unknown>> {
@@ -457,11 +468,11 @@ export class FsGenerationStore {
                         return { status: 'pending', removedEntries, reason: 'payload_path_changed' };
                     }
                 } catch (error) {
-                    if (!isMissing(error) || (await payload.handle.stat({ bigint: true })).nlink !== 0n) throw error;
+                    if (!isMissing(error) || !(await removed(payload))) throw error;
                 }
                 try { await rmdir(join(slot.path, 'payload')); }
                 catch (error) { if (!isMissing(error)) throw error; }
-                if ((await payload.handle.stat({ bigint: true })).nlink !== 0n) return { status: 'pending', removedEntries, reason: 'payload_path_changed' };
+                if (!(await removed(payload))) return { status: 'pending', removedEntries, reason: 'payload_path_changed' };
                 await this.hooks.checkpoint?.('payload_removed');
                 await slot.handle.sync();
                 return { status: 'removed', removedEntries };

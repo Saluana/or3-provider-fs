@@ -1,7 +1,7 @@
 import type { H3Event } from 'h3';
 import { createError } from 'h3';
 import { constants, type BigIntStats } from 'node:fs';
-import { lstat, open, opendir, realpath, stat, statfs } from 'node:fs/promises';
+import { lstat, open, opendir, realpath, statfs } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { requireCan } from '~~/server/auth/can';
@@ -9,7 +9,7 @@ import { resolveSessionContext } from '~~/server/auth/session';
 import { getActiveSyncGatewayAdapter } from '~~/server/sync/gateway/registry';
 import type { CanonicalStorageQueryKind, CanonicalStorageRecord } from '~~/server/sync/gateway/types';
 import { parseFsHash, parseFsStorageKey } from './fs-hash';
-import { resolveFsWorkspacePath } from './fs-paths';
+import { pinnedDirectoryView, resolveFsWorkspacePath } from './fs-paths';
 
 const DEFAULT_LIMIT = 10_000;
 const MAX_LIMIT = 50_000;
@@ -32,21 +32,6 @@ function addBytes(total: number, amount: number): number {
 
 function sameDirectory(left: BigIntStats, right: BigIntStats): boolean {
     return left.isDirectory() && right.isDirectory() && left.dev === right.dev && left.ino === right.ino;
-}
-
-/** Use a pinned directory rather than reopening a mutable workspace pathname.
- * Unsupported descriptor views fail closed; they never fall back to a path
- * that could now name a different workspace.
- */
-async function directoryView(handle: FileHandle, expected: BigIntStats): Promise<string> {
-    for (const path of ['/proc/self/fd/' + handle.fd, '/dev/fd/' + handle.fd]) {
-        try {
-            if (sameDirectory(expected, await stat(path, { bigint: true }))) return path;
-        } catch {
-            // Try the other operating system's descriptor view.
-        }
-    }
-    throw new Error('Pinned storage directory view unavailable');
 }
 
 /** Bounded, read-only observations. Never a GC candidate list or quota authority.
@@ -237,7 +222,8 @@ export async function observeFsStorageUsage(
             try {
                 const openedDirectory = await workspaceHandle.stat({ bigint: true });
                 if (!sameDirectory(initialDirectory, openedDirectory)) throw new Error('Storage workspace changed');
-                const pinnedPath = await directoryView(workspaceHandle, openedDirectory);
+                const pinnedPath = await pinnedDirectoryView(workspaceHandle, openedDirectory);
+                if (!pinnedPath) throw new Error('Pinned storage directory view unavailable');
                 const directory = await opendir(pinnedPath);
                 for await (const entry of directory) {
                     if (filesystem.entriesScanned >= maxEntries) {
