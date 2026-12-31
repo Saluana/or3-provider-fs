@@ -9,7 +9,7 @@ import { eventHandler, getHeader, getQuery, createError } from 'h3';
 import type { H3Event } from 'h3';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { link, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, unlink } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -21,7 +21,8 @@ import { resolveSessionContext } from '~~/server/auth/session';
 import { getActiveSyncGatewayAdapter } from '~~/server/sync/gateway/registry';
 import { createFsHashDigestVerifier, requireFsHash } from '../../../storage/fs-hash';
 import { verifyFsToken } from '../../../storage/fs-token';
-import { openFsObjectForDownload, resolveFsObjectPath } from '../../../storage/fs-paths';
+import { publishObject, publishReservedObject } from '../../../storage/fs-publication';
+import { resolveFsObjectPath } from '../../../storage/fs-paths';
 
 class UploadValidationError extends Error {
     statusCode: number;
@@ -55,29 +56,6 @@ function getRequestBodyStream(event: H3Event): Readable | null {
     }
 
     return null;
-}
-
-/** MD5 does not bind the bytes: a replayed or second token could swap a
- * same-length collision under a committed file. Backup restores still need
- * these identities, so an MD5 upload may create the object but never replace
- * it. A retry succeeds only when the stored bytes match by SHA-256. */
-async function publishLegacyObject(root: string, temp: string, target: string, sha256: string): Promise<void> {
-    try {
-        await link(temp, target);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const file = await openFsObjectForDownload(root, target);
-        const existing = createHash('sha256');
-        try {
-            for await (const chunk of file.createReadStream({ autoClose: false })) existing.update(chunk);
-        } finally {
-            await file.close();
-        }
-        if (existing.digest('hex') !== sha256) {
-            throw new UploadValidationError(409, 'Object already exists with different content');
-        }
-    }
-    await unlink(temp);
 }
 
 export default eventHandler(async (event) => {
@@ -174,7 +152,8 @@ export default eventHandler(async (event) => {
     deadlineTimer.unref();
 
     const digest = createFsHashDigestVerifier(claims.hash);
-    const legacyDigest = requireFsHash(claims.hash).algorithm === 'md5' ? createHash('sha256') : undefined;
+    const parsed = requireFsHash(claims.hash);
+    const legacyDigest = parsed.algorithm === 'md5' ? createHash('sha256') : undefined;
     const maxBytes = claims.size_bytes;
     const storageId = `${claims.workspace_id}:${claims.hash}`;
     let writtenBytes = 0;
@@ -208,12 +187,9 @@ export default eventHandler(async (event) => {
             throw new UploadValidationError(400, 'Payload size mismatch');
         }
 
-        // A quota-backed upload must become a retained charge before its
-        // verified bytes become durable. Exact consumption is idempotent, so
-        // commit can repeat it before publishing the sidecar and an upload can
-        // be retried if publication fails after consumption.
+        const sha256 = legacyDigest?.digest('hex') ?? parsed.hex;
         if (supportsIntents) {
-            await sync!.consumeUploadIntent!(event, {
+            const consume = () => sync!.consumeUploadIntent!(event, {
                 intentId: claims.intent_id!,
                 workspaceId: claims.workspace_id,
                 hash: claims.hash,
@@ -221,12 +197,11 @@ export default eventHandler(async (event) => {
                 sizeBytes: writtenBytes,
                 storageId,
             });
+            await publishReservedObject(root, temp, target, sha256, !!legacyDigest, claims.intent_id!, claims.exp, consume);
+        } else {
+            await publishObject(root, temp, target, legacyDigest ? sha256 : undefined);
         }
-
-        if (legacyDigest) await publishLegacyObject(root, temp, target, legacyDigest.digest('hex'));
-        else await rename(temp, target);
     } catch (err) {
-        await unlink(temp).catch(() => {});
         if (deadline.signal.aborted) {
             throw createError({ statusCode: 408, statusMessage: 'Upload expired' });
         }
@@ -239,6 +214,7 @@ export default eventHandler(async (event) => {
         throw createError({ statusCode: 500, statusMessage: 'Write failed' });
     } finally {
         clearTimeout(deadlineTimer);
+        await unlink(temp).catch(() => {});
         await unlink(claimPath).catch(() => undefined);
     }
 

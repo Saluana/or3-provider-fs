@@ -32,6 +32,7 @@ import {
     resolveFsObjectPath,
 } from './fs-paths';
 import { createFsHashDigestVerifier, parseFsHash, requireFsHash } from './fs-hash';
+import { pendingPublication } from './fs-publication';
 import { signFsToken } from './fs-token';
 
 const SAFE_INLINE_MIME_TYPES = new Set([
@@ -362,12 +363,17 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
         )) {
             throw createError({ statusCode: 400, statusMessage: 'Invalid upload intent commit' });
         }
+        let finishPublication: (() => Promise<void>) | undefined;
         let size: number;
         try {
             const file = await openFsObjectForDownload(root, objectPath);
             try { size = (await file.stat()).size; } finally { await file.close(); }
-        } catch {
-            throw createError({ statusCode: 404, statusMessage: 'Uploaded file not found' });
+        } catch (error) {
+            const missing = createError({ statusCode: 404, statusMessage: 'Uploaded file not found' });
+            if (!supportsIntents || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw missing;
+            size = body.size_bytes as number;
+            try { finishPublication = await pendingPublication(root, objectPath, body.hash, size); }
+            catch { throw missing; }
         }
         if (body.size_bytes !== undefined && body.size_bytes !== size) {
             throw createError({ statusCode: 400, statusMessage: 'Uploaded object size mismatch' });
@@ -382,6 +388,7 @@ export class FsStorageGatewayAdapter implements StorageGatewayAdapter {
                 hash: body.hash, mimeType: mimeType!, sizeBytes: size, storageId,
             });
         }
+        await finishPublication?.();
         const metadataPath = getFsObjectMetadataPath(objectPath);
         const metadata = JSON.stringify({
             workspace_id: body.workspace_id, hash: body.hash, storage_id: storageId,
